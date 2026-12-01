@@ -507,7 +507,7 @@ struct TiledStridedSortOrder {
 //           SorterConcept<typename SortOrder::key_type> Sorter 
 //             = DefaultSorter<typename SortOrder::key_type> >
 template < typename SortOrder = DEFAULT_SORT_ORDER, 
-           typename Sorter = PreAllocSorter<typename SortOrder::key_type> >
+           typename Sorter = DEFAULT_SORTER<typename SortOrder::key_type> >
 struct ParticleSorter {
   SortOrder order;
   Sorter sorter;

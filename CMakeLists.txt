@@ -65,17 +65,32 @@ option(VPIC_DUMP_ENERGIES "If the code should dump energies everytimestep for de
 
 option(VPIC_USE_LEGACY_PARTICLE_ARRAY "Use the legacy particle array for compatibility" ON)
 
-option(VPIC_ENABLE_AUTO_TUNING "Enable automatic tuning based on architecture" ON)
-
-option(VPIC_ENABLE_HIERARCHICAL "Enable hierarchical parallelism" OFF)
-
-option(VPIC_ENABLE_TEAM_REDUCTION "Enable team reduction for current accumulation" OFF)
-
-option(VPIC_ENABLE_VECTORIZATION "Enable improved vectorization for CPUs" OFF)
-
-option(VPIC_ENABLE_ACCUMULATORS "Enable explicit accumulators for better performnace on CPUs" OFF)
+# Optimizations.  Each is AUTO (chosen for the Kokkos backend), ON, or OFF,
+# and the sort options below take AUTO or a specific choice, so any one can be
+# changed while the rest stay automatic.
+set(VPIC_ENABLE_HIERARCHICAL "AUTO" CACHE STRING "Hierarchical parallelism: AUTO, ON, or OFF")
+set(VPIC_ENABLE_TEAM_REDUCTION "AUTO" CACHE STRING
+  "Team reduction for current accumulation (needs hierarchical parallelism): AUTO, ON, or OFF")
+set(VPIC_ENABLE_VECTORIZATION "AUTO" CACHE STRING
+  "Improved vectorization for CPUs (needs hierarchical parallelism): AUTO, ON, or OFF")
+set(VPIC_ENABLE_ACCUMULATORS "AUTO" CACHE STRING
+  "Explicit accumulators for better performance on CPUs: AUTO, ON, or OFF")
+foreach(opt HIERARCHICAL TEAM_REDUCTION VECTORIZATION ACCUMULATORS)
+  set_property(CACHE VPIC_ENABLE_${opt} PROPERTY STRINGS AUTO ON OFF)
+endforeach()
 
 option(VPIC_ENABLE_GPU_AWARE_MPI "Enable GPU aware MPI to speedup communication" OFF)
+
+set(VPIC_SORT_ORDER "AUTO" CACHE STRING
+  "Particle sort order: AUTO (chosen by backend), STANDARD, STRIDED, TILED, or TILED_STRIDED")
+set_property(CACHE VPIC_SORT_ORDER PROPERTY STRINGS AUTO STANDARD STRIDED TILED TILED_STRIDED)
+
+set(VPIC_SORT_TILE_SIZE "AUTO" CACHE STRING
+  "Tile size for the tiled sort orders: particles taken from a cell at a time for TILED, cells per tile for TILED_STRIDED.  AUTO (4 for TILED, 32 for TILED_STRIDED) or a positive integer")
+
+set(VPIC_SORTER "AUTO" CACHE STRING
+  "Particle sort implementation: AUTO, PREALLOC, SORT_BY_KEY, or BINSORT")
+set_property(CACHE VPIC_SORTER PROPERTY STRINGS AUTO PREALLOC SORT_BY_KEY BINSORT)
 
 add_definitions(-DUSE_KOKKOS)
 set(VPIC_CPPFLAGS "${VPIC_CPPFLAGS} -DUSE_KOKKOS") # Set it here for ./deck/ files
@@ -423,32 +438,186 @@ if (VPIC_DUMP_ENERGIES)
 endif(VPIC_DUMP_ENERGIES)
 
 message("-- VPIC Optimization Settings")
-if(VPIC_ENABLE_AUTO_TUNING)
-  add_definitions(-DVPIC_ENABLE_AUTO_TUNING)
-  message("--     VPIC: Enabled automatic tuning.  Optimizations will be selected during compilation.")
-endif(VPIC_ENABLE_AUTO_TUNING)
+# The automatic choices for each Kokkos backend are made here; CMake passes
+# the result to the code as VPIC_ENABLE_<option> definitions.
+if(Kokkos_ENABLE_CUDA OR Kokkos_ENABLE_HIP)
+  set(VPIC_AUTO_OPTIONS "")
+elseif(Kokkos_ENABLE_SYCL OR Kokkos_ENABLE_OPENMPTARGET)
+  set(VPIC_AUTO_OPTIONS HIERARCHICAL TEAM_REDUCTION)
+else()
+  set(VPIC_AUTO_OPTIONS HIERARCHICAL TEAM_REDUCTION VECTORIZATION ACCUMULATORS)
+endif()
+if(Kokkos_ENABLE_CUDA OR Kokkos_ENABLE_HIP OR Kokkos_ENABLE_SYCL OR Kokkos_ENABLE_OPENMPTARGET)
+  set(VPIC_GPU_BACKEND ON)
+endif()
+# Tell the code which backend these choices were made for; it checks this
+# against the backend it is compiled for (src/vpic/kokkos_tuning.hpp)
+if(Kokkos_ENABLE_CUDA)
+  set(VPIC_CMAKE_BACKEND 1)
+elseif(Kokkos_ENABLE_HIP)
+  set(VPIC_CMAKE_BACKEND 2)
+elseif(Kokkos_ENABLE_SYCL)
+  set(VPIC_CMAKE_BACKEND 3)
+elseif(Kokkos_ENABLE_OPENMPTARGET)
+  set(VPIC_CMAKE_BACKEND 4)
+else()
+  set(VPIC_CMAKE_BACKEND 0)
+endif()
+add_definitions(-DVPIC_CMAKE_BACKEND=${VPIC_CMAKE_BACKEND})
 
-if(VPIC_ENABLE_TEAM_REDUCTION)
-  add_definitions(-DVPIC_DISABLE_AUTOSETTINGS -DVPIC_ENABLE_HIERARCHICAL -DVPIC_ENABLE_TEAM_REDUCTION)
-  set(VPIC_ENABLE_HIERARCHICAL ON CACHE INTERNAL "Enable Hierarchical parallelism")
-  message("--     VPIC: Enabled reduction optimization")
-endif(VPIC_ENABLE_TEAM_REDUCTION)
+# VPIC_ENABLE_AUTO_TUNING is deprecated.  ON (its old default, and what
+# existing build directories have cached) chooses all four options
+# automatically as before; OFF makes any option left at AUTO OFF.
+set(VPIC_OPTIMIZATIONS HIERARCHICAL TEAM_REDUCTION VECTORIZATION ACCUMULATORS)
+if(DEFINED VPIC_ENABLE_AUTO_TUNING)
+  if(VPIC_ENABLE_AUTO_TUNING)
+    message(DEPRECATION "VPIC_ENABLE_AUTO_TUNING is deprecated; each optimization "
+      "option now defaults to AUTO.  With VPIC_ENABLE_AUTO_TUNING=ON all four are "
+      "chosen automatically, as before.  To set the options individually, use a new "
+      "build directory, or remove it and the options' old cached values (cmake "
+      "-UVPIC_ENABLE_AUTO_TUNING -UVPIC_ENABLE_HIERARCHICAL -UVPIC_ENABLE_TEAM_REDUCTION "
+      "-UVPIC_ENABLE_VECTORIZATION -UVPIC_ENABLE_ACCUMULATORS); otherwise the old "
+      "OFF values are used.")
+  else()
+    message(DEPRECATION "VPIC_ENABLE_AUTO_TUNING is deprecated; each optimization "
+      "option now defaults to AUTO.  With VPIC_ENABLE_AUTO_TUNING=OFF, options left "
+      "at AUTO are OFF, as before.")
+  endif()
+endif()
 
-if (VPIC_ENABLE_VECTORIZATION)
-  add_definitions(-DVPIC_DISABLE_AUTOSETTINGS -DVPIC_ENABLE_HIERARCHICAL -DVPIC_ENABLE_VECTORIZATION)
-  set(VPIC_ENABLE_HIERARCHICAL ON CACHE INTERNAL "Enable Hierarchical parallelism")
-  message("--     VPIC: Enabled improved CPU vectorization")
-endif(VPIC_ENABLE_VECTORIZATION)
+# Read each option as AUTO, ON, or OFF
+foreach(opt ${VPIC_OPTIMIZATIONS})
+  string(TOUPPER "${VPIC_ENABLE_${opt}}" v)
+  if(v MATCHES "^(ON|TRUE|YES|Y|1)$")
+    set(v ON)
+  elseif(v MATCHES "^(OFF|FALSE|NO|N|0)$")
+    set(v OFF)
+  elseif(NOT v STREQUAL "AUTO")
+    message(FATAL_ERROR "VPIC_ENABLE_${opt} must be AUTO, ON, or OFF, not '${VPIC_ENABLE_${opt}}'")
+  endif()
+  if(DEFINED VPIC_ENABLE_AUTO_TUNING AND VPIC_ENABLE_AUTO_TUNING)
+    set(v AUTO)
+  endif()
+  set(VPIC_${opt}_SETTING ${v})
+endforeach()
+if(DEFINED VPIC_ENABLE_AUTO_TUNING AND NOT VPIC_ENABLE_AUTO_TUNING)
+  set(VPIC_AUTO_OPTIONS "")
+endif()
 
-if (VPIC_ENABLE_HIERARCHICAL)
-  add_definitions(-DVPIC_DISABLE_AUTOSETTINGS -DVPIC_ENABLE_HIERARCHICAL)
-  message("--     VPIC: Enabled hierarchical parallelism")
-endif(VPIC_ENABLE_HIERARCHICAL)
+# Resolve AUTO.  Team reduction and vectorization need hierarchical
+# parallelism, so they are off when it is explicitly off, and turn it on
+# when they are on.
+foreach(opt ${VPIC_OPTIMIZATIONS})
+  if(VPIC_${opt}_SETTING STREQUAL "AUTO")
+    set(VPIC_${opt}_HOW "auto")
+    if(opt IN_LIST VPIC_AUTO_OPTIONS)
+      set(VPIC_${opt} ON)
+    else()
+      set(VPIC_${opt} OFF)
+    endif()
+  else()
+    set(VPIC_${opt}_HOW "set")
+    set(VPIC_${opt} ${VPIC_${opt}_SETTING})
+  endif()
+endforeach()
+foreach(opt TEAM_REDUCTION VECTORIZATION)
+  if(VPIC_HIERARCHICAL_SETTING STREQUAL "OFF" AND VPIC_${opt})
+    if(VPIC_${opt}_SETTING STREQUAL "ON")
+      message(FATAL_ERROR "VPIC_ENABLE_${opt}=ON needs hierarchical parallelism, "
+        "but VPIC_ENABLE_HIERARCHICAL is OFF")
+    endif()
+    set(VPIC_${opt} OFF)
+    set(VPIC_${opt}_HOW "auto; needs VPIC_ENABLE_HIERARCHICAL")
+  endif()
+  if(VPIC_${opt} AND NOT VPIC_HIERARCHICAL)
+    set(VPIC_HIERARCHICAL ON)
+    set(VPIC_HIERARCHICAL_HOW "needed by VPIC_ENABLE_${opt}")
+  endif()
+endforeach()
+if(VPIC_GPU_BACKEND AND VPIC_VECTORIZATION)
+  message(WARNING "VPIC_ENABLE_VECTORIZATION is for CPUs and has no effect on GPU backends")
+endif()
 
-if (VPIC_ENABLE_ACCUMULATORS)
-  add_definitions(-DVPIC_DISABLE_AUTOSETTINGS -DVPIC_ENABLE_ACCUMULATORS)
-  message("--     VPIC: Enabled accumulators")
-endif(VPIC_ENABLE_ACCUMULATORS)
+foreach(opt ${VPIC_OPTIMIZATIONS})
+  if(VPIC_${opt})
+    add_definitions(-DVPIC_ENABLE_${opt})
+    message("--     VPIC: VPIC_ENABLE_${opt}: ON (${VPIC_${opt}_HOW})")
+  else()
+    message("--     VPIC: VPIC_ENABLE_${opt}: OFF (${VPIC_${opt}_HOW})")
+  endif()
+endforeach()
+
+# Particle sorting.  AUTO picks the order by backend.
+set(VPIC_SORT_ORDERS STANDARD STRIDED TILED TILED_STRIDED)
+string(TOUPPER "${VPIC_SORT_ORDER}" VPIC_SORT_ORDER_UC)
+if(VPIC_SORT_ORDER_UC STREQUAL "AUTO")
+  # By device type first: the standard order was much slower than the strided
+  # order on every GPU tested.  Then by backend: the tiled order (4 particles
+  # from a cell at a time) was faster still on every NVIDIA GPU tested.
+  if(VPIC_GPU_BACKEND)
+    set(VPIC_SORT_CHOSEN STRIDED)
+  else()
+    set(VPIC_SORT_CHOSEN STANDARD)
+  endif()
+  if(Kokkos_ENABLE_CUDA)
+    set(VPIC_SORT_CHOSEN TILED)
+  endif()
+  set(VPIC_SORT_HOW "auto")
+elseif(VPIC_SORT_ORDER_UC IN_LIST VPIC_SORT_ORDERS)
+  set(VPIC_SORT_CHOSEN ${VPIC_SORT_ORDER_UC})
+  set(VPIC_SORT_HOW "set")
+else()
+  message(FATAL_ERROR "VPIC_SORT_ORDER must be AUTO, STANDARD, STRIDED, TILED, "
+    "or TILED_STRIDED, not '${VPIC_SORT_ORDER}'")
+endif()
+# Numbering matches src/vpic/kokkos_tuning.hpp
+list(FIND VPIC_SORT_ORDERS ${VPIC_SORT_CHOSEN} VPIC_SORT_INDEX)
+math(EXPR VPIC_SORT_INDEX "${VPIC_SORT_INDEX} + 1")
+add_definitions(-DVPIC_SORT_ORDER=${VPIC_SORT_INDEX})
+
+string(TOUPPER "${VPIC_SORT_TILE_SIZE}" VPIC_SORT_TILE_UC)
+if(NOT VPIC_SORT_TILE_UC STREQUAL "AUTO" AND NOT VPIC_SORT_TILE_UC MATCHES "^[1-9][0-9]*$")
+  message(FATAL_ERROR "VPIC_SORT_TILE_SIZE must be AUTO or a positive integer, not '${VPIC_SORT_TILE_SIZE}'")
+endif()
+string(TOLOWER "${VPIC_SORT_CHOSEN}" VPIC_SORT_NAME)
+if(VPIC_SORT_CHOSEN MATCHES "^TILED")
+  if(NOT VPIC_SORT_TILE_UC STREQUAL "AUTO")
+    set(VPIC_TILE ${VPIC_SORT_TILE_UC})
+  elseif(VPIC_SORT_CHOSEN STREQUAL "TILED")
+    set(VPIC_TILE 4)
+  else()
+    set(VPIC_TILE 32)
+  endif()
+  add_definitions(-DVPIC_SORT_TILE_SIZE=${VPIC_TILE})
+  if(VPIC_SORT_CHOSEN STREQUAL "TILED")
+    set(VPIC_SORT_MESSAGE "${VPIC_SORT_NAME}, ${VPIC_TILE} particles from a cell at a time (${VPIC_SORT_HOW})")
+  else()
+    set(VPIC_SORT_MESSAGE "${VPIC_SORT_NAME}, ${VPIC_TILE} cells per tile (${VPIC_SORT_HOW})")
+  endif()
+else()
+  if(NOT VPIC_SORT_TILE_UC STREQUAL "AUTO")
+    message(WARNING "VPIC_SORT_TILE_SIZE is ignored by the ${VPIC_SORT_CHOSEN} sort order")
+  endif()
+  set(VPIC_SORT_MESSAGE "${VPIC_SORT_NAME} (${VPIC_SORT_HOW})")
+endif()
+
+set(VPIC_SORTERS PREALLOC SORT_BY_KEY BINSORT)
+string(TOUPPER "${VPIC_SORTER}" VPIC_SORTER_UC)
+if(VPIC_SORTER_UC STREQUAL "AUTO")
+  set(VPIC_SORTER_MESSAGE "prealloc (auto)")
+elseif(VPIC_SORTER_UC IN_LIST VPIC_SORTERS)
+  list(FIND VPIC_SORTERS ${VPIC_SORTER_UC} VPIC_SORTER_INDEX)
+  math(EXPR VPIC_SORTER_INDEX "${VPIC_SORTER_INDEX} + 1")
+  add_definitions(-DVPIC_SORTER=${VPIC_SORTER_INDEX})
+  string(TOLOWER "${VPIC_SORTER_UC}" VPIC_SORTER_MESSAGE)
+  set(VPIC_SORTER_MESSAGE "${VPIC_SORTER_MESSAGE} (set)")
+else()
+  message(FATAL_ERROR "VPIC_SORTER must be AUTO, PREALLOC, SORT_BY_KEY, or BINSORT, "
+    "not '${VPIC_SORTER}'")
+endif()
+
+message("--     VPIC: Particle sort order: ${VPIC_SORT_MESSAGE}")
+message("--     VPIC: Particle sorter: ${VPIC_SORTER_MESSAGE}")
 
 if (VPIC_ENABLE_GPU_AWARE_MPI)
   add_definitions(-DVPIC_ENABLE_GPU_AWARE_MPI)

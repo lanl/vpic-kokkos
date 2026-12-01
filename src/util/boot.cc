@@ -5,6 +5,10 @@
 #include <omp.h>
 #include "../vpic/kokkos_tuning.hpp"
 
+#ifdef VPIC_BACKEND_MISMATCH
+#warning "VPIC: CMake chose the optimization settings for a different Kokkos backend than the one being compiled.  The build will work but may be much slower.  Check that CMake found the same Kokkos configuration as the compiler (Kokkos_ENABLE_<backend>), then reconfigure."
+#endif
+
 double _boot_timestamp = 0;
 
 double
@@ -133,12 +137,14 @@ boot_services( int * pargc,
 # else
         std::cout << "# VPIC_DUMP_ENERGIES: OFF" << std::endl;
 #endif
-# if defined VPIC_ENABLE_AUTO_TUNING
-        std::cout << "# VPIC_ENABLE_AUTO_TUNING: ON" << std::endl;
-# else
-        std::cout << "# VPIC_ENABLE_AUTO_TUNING: OFF" << std::endl;
+#ifdef VPIC_BACKEND_MISMATCH
+        std::cerr << std::endl
+                  << "WARNING: VPIC's optimization settings were chosen by CMake for a different" << std::endl
+                  << "WARNING: Kokkos backend than this build uses (" VPIC_KOKKOS_BACKEND_NAME ").  Results are" << std::endl
+                  << "WARNING: correct, but performance may be much worse than expected." << std::endl
+                  << "WARNING: Reconfigure with CMake finding the same Kokkos as the compiler." << std::endl
+                  << std::endl;
 #endif
-        std::cout << "# NOTE: Auto tuning may have overwritten what CMake set these as." << std::endl;
 # if defined VPIC_ENABLE_HIERARCHICAL
         std::cout << "# VPIC_ENABLE_HIERARCHICAL: ON" << std::endl;
 # else
@@ -161,7 +167,7 @@ boot_services( int * pargc,
 #endif
         std::cout << "# Using sort method: " << EXPAND_AND_STRINGIFY(SORT);
         if( SORT_TILE_SIZE > 1 ) std::cout << ", tile size " << SORT_TILE_SIZE;
-        std::cout << std::endl;
+        std::cout << ", sorter " << EXPAND_AND_STRINGIFY(DEFAULT_SORTER) << std::endl;
 
         std::cout << "######### End Build Details ########" << std::endl;
         std::cout << std::endl; // blank line
