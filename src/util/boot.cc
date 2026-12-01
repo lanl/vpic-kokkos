@@ -154,10 +154,10 @@ boot_services( int * pargc,
 # else
         std::cout << "# VPIC_ENABLE_VECTORIZATION: OFF" << std::endl;
 #endif
-# if defined VPIC_ENABLE_ACCUMULATOR
-        std::cout << "# VPIC_ENABLE_ACCUMULATOR: ON" << std::endl;
+# if defined VPIC_ENABLE_ACCUMULATORS
+        std::cout << "# VPIC_ENABLE_ACCUMULATORS: ON" << std::endl;
 # else
-        std::cout << "# VPIC_ENABLE_ACCUMULATOR: OFF" << std::endl;
+        std::cout << "# VPIC_ENABLE_ACCUMULATORS: OFF" << std::endl;
 #endif
         std::cout << "# Using sort method: " << EXPAND_AND_STRINGIFY(SORT) << std::endl;
 

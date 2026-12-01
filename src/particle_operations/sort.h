@@ -380,7 +380,7 @@ struct TiledSortOrder {
           k_particles_i_t part_i,
           const size_t np,
           const size_t num_bins,
-          const uint32_t tile_size   // # of cells per tile
+          const uint32_t tile_size   // # of particles taken from a cell at a time
   )
   {
     // Resize scratch views
