@@ -65,18 +65,29 @@
 #endif
 
 // Sorting
-#if defined(KOKKOS_ENABLE_CUDA) || defined(KOKKOS_ENABLE_HIP)
-  // Check if using team reduction optimization
-  #if defined(VPIC_ENABLE_TEAM_REDUCTION) || defined(VPIC_ENABLE_HIERARCHICAL)
-    #define DEFAULT_SORT_ORDER StandardSortOrder
-    #define SORT standard_sort
-  #else
-    #define DEFAULT_SORT_ORDER StridedSortOrder
-    #define SORT strided_sort
-  #endif
+// The sort order depends only on the backend, not on the hierarchical or team
+// reduction options.  Team reduction works with any order (it checks whether
+// a team's particles share a cell), and on GPUs the standard order was
+// 2.5-45x slower than the orders below, with or without those options.
+#if defined(KOKKOS_ENABLE_CUDA)
+  // NVIDIA: the tiled order, 4 particles from a cell at a time, was 10-35%
+  // faster than the strided order on V100, A100, and GH200
+  #define DEFAULT_SORT_ORDER TiledSortOrder
+  #define SORT tiled_sort
+  #define SORT_TILE_SIZE 4
+#elif defined(KOKKOS_ENABLE_HIP)
+  #define DEFAULT_SORT_ORDER StridedSortOrder
+  #define SORT strided_sort
 #else
   #define DEFAULT_SORT_ORDER StandardSortOrder
   #define SORT standard_sort
+#endif
+
+// Tile size, used only by the tiled orders: the number of particles taken
+// from a cell at a time for TILED, the number of cells per tile for
+// TILED_STRIDED
+#ifndef SORT_TILE_SIZE
+  #define SORT_TILE_SIZE 1
 #endif
 
 #endif // _kokkos_tuning_h_

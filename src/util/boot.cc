@@ -159,7 +159,9 @@ boot_services( int * pargc,
 # else
         std::cout << "# VPIC_ENABLE_ACCUMULATORS: OFF" << std::endl;
 #endif
-        std::cout << "# Using sort method: " << EXPAND_AND_STRINGIFY(SORT) << std::endl;
+        std::cout << "# Using sort method: " << EXPAND_AND_STRINGIFY(SORT);
+        if( SORT_TILE_SIZE > 1 ) std::cout << ", tile size " << SORT_TILE_SIZE;
+        std::cout << std::endl;
 
         std::cout << "######### End Build Details ########" << std::endl;
         std::cout << std::endl; // blank line
