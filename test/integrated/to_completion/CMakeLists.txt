@@ -26,16 +26,16 @@ foreach(test ${DEFAULT_ARG_TESTS})
 endforeach()
 
 foreach(test ${DEFAULT_ARG_TESTS})
-    add_test(${test} ${MPIEXEC} ${MPIEXEC_NUMPROC_FLAG} ${MPIEXEC_NUMPROC}
-        ${MPIEXEC_PREFLAGS} ./${test} ${MPIEXEC_POSTFLAGS} ${ARGS})
+    add_test(${test} ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} ${MPIEXEC_NUMPROC}
+        ${VPIC_TEST_MPI_PREFLAGS} ./${test} ${MPIEXEC_POSTFLAGS} ${ARGS})
 endforeach()
 
 # TODO: re-enable parallel run
 # Try a parallel run
 #set (PARALLEL_TEST parallel)
 #build_a_vpic(${PARALLEL_TEST} ${CMAKE_CURRENT_SOURCE_DIR}/simple.deck)
-#add_test(${PARALLEL_TEST} ${MPIEXEC} ${MPIEXEC_NUMPROC_FLAG}
-#${MPIEXEC_NUMPROC_PARALLEL} ${MPIEXEC_PREFLAGS} ${PARALLEL_TEST}
+#add_test(${PARALLEL_TEST} ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG}
+#${MPIEXEC_NUMPROC_PARALLEL} ${VPIC_TEST_MPI_PREFLAGS} ${PARALLEL_TEST}
 #${MPIEXEC_POSTFLAGS} ${ARGS})
 
 # Try a threaded run
@@ -43,21 +43,21 @@ endforeach()
 #list(APPEND THREADED_ARGS --tpp ${NUM_THREADS})
 
 #build_a_vpic(${THREADED_TEST} ${CMAKE_CURRENT_SOURCE_DIR}/simple.deck)
-#add_test(${THREADED_TEST} ${MPIEXEC} ${MPIEXEC_NUMPROC_FLAG} ${MPIEXEC_NUMPROC}
-#${MPIEXEC_PREFLAGS} ${THREADED_TEST} ${MPIEXEC_POSTFLAGS} ${THREADED_ARGS})
+#add_test(${THREADED_TEST} ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} ${MPIEXEC_NUMPROC}
+#${VPIC_TEST_MPI_PREFLAGS} ${THREADED_TEST} ${MPIEXEC_POSTFLAGS} ${THREADED_ARGS})
 
 set(generate_restore "generate_${RESTART_BINARY}")
 build_a_vpic(${generate_restore} ${CMAKE_CURRENT_SOURCE_DIR}/${RESTART_DECK}.deck)
-add_test(${generate_restore} ${MPIEXEC} ${MPIEXEC_NUMPROC_FLAG}
-${MPIEXEC_NUMPROC} ${MPIEXEC_PREFLAGS} ./${generate_restore}
+add_test(${generate_restore} ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG}
+${MPIEXEC_NUMPROC} ${VPIC_TEST_MPI_PREFLAGS} ./${generate_restore}
 ${MPIEXEC_POSTFLAGS})
 
 # Run using the restore file
 # TODO: caps?
 set(perform_restore "perform_${RESTART_BINARY}")
 build_a_vpic(${perform_restore} ${CMAKE_CURRENT_SOURCE_DIR}/${RESTART_DECK}.deck)
-add_test(${perform_restore} ${MPIEXEC} ${MPIEXEC_NUMPROC_FLAG}
-${MPIEXEC_NUMPROC} ${MPIEXEC_PREFLAGS} ./${perform_restore}
+add_test(${perform_restore} ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG}
+${MPIEXEC_NUMPROC} ${VPIC_TEST_MPI_PREFLAGS} ./${perform_restore}
 ${MPIEXEC_POSTFLAGS} ${RESTART_ARGS})
 
 # Link the two tests
@@ -74,8 +74,8 @@ add_test(
 )
 
 set(TWOSTAGE_OUT ${SIMPLE_DECK}.deck.${CMAKE_SYSTEM_NAME})
-add_test(run_2stage_compile ${MPIEXEC} ${MPIEXEC_NUMPROC_FLAG}
-    ${MPIEXEC_NUMPROC} ${MPIEXEC_PREFLAGS} ./${TWOSTAGE_OUT}
+add_test(run_2stage_compile ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG}
+    ${MPIEXEC_NUMPROC} ${VPIC_TEST_MPI_PREFLAGS} ./${TWOSTAGE_OUT}
 )
 
 set_tests_properties(perform_2stage_compile PROPERTIES FIXTURES_SETUP 2stage_fixture)
