@@ -19,8 +19,14 @@ if(_vpic_launcher_name MATCHES "^(mpiexec|mpirun|orterun)([.-].*)?$")
     OUTPUT_VARIABLE _vpic_launcher_stdout
     ERROR_VARIABLE _vpic_launcher_stderr
     TIMEOUT 5)
-  if("${_vpic_launcher_result}" STREQUAL "0" AND
-      "${_vpic_launcher_stdout}\n${_vpic_launcher_stderr}" MATCHES "Open MPI|OpenRTE")
+  # Debian/Ubuntu alternatives resolve to mpirun.openmpi. Some Open MPI 5
+  # packages cannot print --version because PRRTE help files are missing;
+  # neither a successful exit nor a normal version banner is guaranteed.
+  get_filename_component(_vpic_launcher_realpath "${MPIEXEC_EXECUTABLE}" REALPATH)
+  get_filename_component(_vpic_launcher_realname "${_vpic_launcher_realpath}" NAME)
+  set(_vpic_launcher_output "${_vpic_launcher_stdout}\n${_vpic_launcher_stderr}")
+  if(_vpic_launcher_realname MATCHES "^(mpirun|mpiexec)\\.openmpi$|^orterun$|^prterun$" OR
+      _vpic_launcher_output MATCHES "Open MPI|OpenRTE|PRRTE|help-prte-[A-Za-z0-9_-]+\\.txt")
     if(NOT "--oversubscribe" IN_LIST VPIC_TEST_MPI_PREFLAGS AND
         NOT "--nooversubscribe" IN_LIST VPIC_TEST_MPI_PREFLAGS)
       list(APPEND VPIC_TEST_MPI_PREFLAGS --oversubscribe)
