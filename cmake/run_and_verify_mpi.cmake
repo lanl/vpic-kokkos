@@ -1,43 +1,37 @@
-# ==============================================================================
-# MPI Test Runner with Verification
-# ==============================================================================
-
-# Build MPI command
-set(MPI_CMD ${MPIEXEC} ${MPI_NUMPROC_FLAG} ${MPI_RANKS})
-
-if(MPI_OVERSUBSCRIBE)
-  list(APPEND MPI_CMD ${MPI_OVERSUBSCRIBE})
+# MPI writer tests require a successful independent readback, not just a launch.
+if(NOT VERIFY OR NOT EXISTS "${VERIFY}" OR NOT EXISTS "${VERIFY_SCRIPT}")
+  message(FATAL_ERROR "Writer verification unavailable: interpreter='${VERIFY}', script='${VERIFY_SCRIPT}'")
 endif()
 
-list(APPEND MPI_CMD ${TEST_EXEC})
+# A prior failed run may have left valid-looking files at deterministic paths.
+# Keep failures for debugging, but never let a retry read their output.
+string(RANDOM LENGTH 12 ALPHABET 0123456789abcdef nonce)
+set(run_dir "${CMAKE_CURRENT_BINARY_DIR}/run-${nonce}")
+file(MAKE_DIRECTORY "${run_dir}")
+message(STATUS "Writer test output: ${run_dir}")
 
-# Execute deck with MPI
 execute_process(
-  COMMAND ${MPI_CMD}
+  COMMAND "${MPIEXEC_EXECUTABLE}" ${MPIEXEC_NUMPROC_FLAG} "${MPI_RANKS}" ${MPIEXEC_PREFLAGS}
+          "${TEST_EXEC}" ${MPIEXEC_POSTFLAGS}
+  WORKING_DIRECTORY "${run_dir}"
   RESULT_VARIABLE deck_result
   OUTPUT_VARIABLE deck_output
   ERROR_VARIABLE deck_error
 )
-
-if(NOT deck_result EQUAL 0)
+if(NOT deck_result STREQUAL "0")
   message(FATAL_ERROR "Deck execution failed (Exit: ${deck_result}):\nSTDOUT: ${deck_output}\nSTDERR: ${deck_error}")
 endif()
 
-# Run verification script
-if(VERIFY AND EXISTS "${VERIFY_SCRIPT}")
-  # FIX: VERIFY_ARGS is already a CMake list - just expand it directly
-  execute_process(
-    COMMAND ${VERIFY} ${VERIFY_SCRIPT} ${VERIFY_ARGS}
-    RESULT_VARIABLE verify_result
-    OUTPUT_VARIABLE verify_output
-    ERROR_VARIABLE verify_error
-  )
-
-  message("${verify_output}")
-
-  if(NOT verify_result EQUAL 0)
-    message(FATAL_ERROR "Verification failed (Exit: ${verify_result}):\nSTDERR: ${verify_error}")
-  endif()
-else()
-  message(WARNING "Verification skipped: VERIFY='${VERIFY}', Script exists: ${EXISTS ${VERIFY_SCRIPT}}")
+execute_process(
+  COMMAND "${VERIFY}" "${VERIFY_SCRIPT}" ${VERIFY_ARGS}
+  WORKING_DIRECTORY "${run_dir}"
+  RESULT_VARIABLE verify_result
+  OUTPUT_VARIABLE verify_output
+  ERROR_VARIABLE verify_error
+)
+message("${verify_output}")
+if(NOT verify_result STREQUAL "0")
+  message(FATAL_ERROR "Verification failed (Exit: ${verify_result}):\n${verify_error}")
 endif()
+
+file(REMOVE_RECURSE "${run_dir}")

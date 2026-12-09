@@ -4,13 +4,17 @@ Binary I/O Verification with Automatic Cleanup
 """
 
 import sys
+import math
 import os
 import argparse
 import shutil
 
 # Add common utilities to path
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', 'common'))
-from verify_utils import *
+from verify_utils import (
+    TestSuite, logical_position, rank_grid, read_binary_fields,
+    read_binary_header, read_binary_particles, verify_particle_records,
+)
 
 # =============================================================================
 # CONFIGURATION
@@ -30,6 +34,23 @@ def cleanup_test_output():
                 print(f"  [CLEANUP] Removed {dirname}/")
             except Exception as e:
                 print(f"  [WARN] Could not remove {dirname}: {e}")
+
+def verify_particle_file(rank, ranks, logical):
+    mode = 'logical' if logical else 'physical'
+    fname = f"particle/particles_{mode}.electron.0.{rank}"
+    expected_grid = rank_grid(rank, ranks)
+    hdr = read_binary_header(fname)
+    if hdr is None:
+        raise FileNotFoundError(fname)
+    actual_grid = tuple(tuple(hdr[k] for k in keys) for keys in (
+        ('nx', 'ny', 'nz'), ('x0', 'y0', 'z0'), ('dx', 'dy', 'dz')))
+    if actual_grid != expected_grid:
+        raise ValueError(f"{fname}: expected grid {expected_grid}, got {actual_grid}")
+    records = ((logical_position(p, i, actual_grid) if logical else p, u, w)
+               for p, i, u, w in read_binary_particles(fname, logical=logical))
+    verify_particle_records(records, ranks, rank=rank,
+                            multipliers=(1, 1, 1) if ranks == 1 else (1, 2, 3))
+
 
 # =============================================================================
 # SINGLE-RANK TESTS
@@ -53,8 +74,6 @@ def verify_single():
     # Test 2: Field Data Pattern
     def test_field_data():
         fields = read_binary_fields("field/T.0/fields_bin.0.0", 6)
-        if fields is None:
-            raise Exception("Failed to read field data")
         
         # Verify first interior cell (1,1,1) has index 43
         base = 1000.0 + (43 * 1.0e-8)
@@ -62,83 +81,18 @@ def verify_single():
         
         for i, offset in enumerate(expected_offsets):
             expected = base + offset
-            actual = fields[i, 0, 0, 0]
+            actual = fields[i][0]
             diff = abs(actual - expected)
             if diff > 1e-4:
                 raise Exception(f"Field component {i} mismatch: expected {expected}, got {actual}")
     
     suite.run_test("Field Data Pattern", test_field_data)
     
-    # Test 3: Particle Data (Logical Mode)
-    def test_particle_data_logical():
-        particles = read_binary_particles("particle/particles_logical.electron.0.0")
-        if particles is None:
-            raise Exception("Failed to read logical particle data")
-        
-        num_particles = len(particles['ux'])
-        expected_count = NX * NY * NZ
-        
-        if num_particles != expected_count:
-            raise Exception(f"Particle count mismatch: expected {expected_count}, got {num_particles}")
-        
-        # Verify velocity pattern
-        ux_sorted = np.sort(particles['ux'])
-        expected = []
-        for iz in range(1, NZ+1):
-            for iy in range(1, NY+1):
-                for ix in range(1, NX+1):
-                    gid = iz * NY * NX + iy * NX + ix
-                    expected.append(gid * 1.0e-9)
-        expected = np.sort(np.array(expected))
-        
-        diff = np.max(np.abs(ux_sorted - expected))
-        if diff > 1e-4:
-            raise Exception(f"Logical particle velocity pattern mismatch: max diff {diff}")
+    for logical in (True, False):
+        mode = 'logical' if logical else 'physical'
+        suite.run_test(f"Particle associations ({mode})",
+                       lambda: verify_particle_file(0, 1, logical))
 
-    suite.run_test("Particle Data (Logical Mode)", test_particle_data_logical)
-
-    # Test 4: Particle Data (Physical Mode)
-    def test_particle_data_physical():
-        particles = read_binary_particles("particle/particles_physical.electron.0.0")
-        if particles is None:
-            raise Exception("Failed to read physical particle data")
-        
-        num_particles = len(particles['ux'])
-        expected_count = NX * NY * NZ
-        
-        if num_particles != expected_count:
-            raise Exception(f"Particle count mismatch: expected {expected_count}, got {num_particles}")
-        
-        # Physical mode: velocities should still match pattern (coordinates are different)
-        ux_sorted = np.sort(particles['ux'])
-        expected = []
-        for iz in range(1, NZ+1):
-            for iy in range(1, NY+1):
-                for ix in range(1, NX+1):
-                    gid = iz * NY * NX + iy * NX + ix
-                    expected.append(gid * 1.0e-9)
-        expected = np.sort(np.array(expected))
-        
-        diff = np.max(np.abs(ux_sorted - expected))
-        if diff > 1e-4:
-            raise Exception(f"Physical particle velocity pattern mismatch: max diff {diff}")
-        
-        # BONUS: Verify physical coordinates are in simulation domain
-        if 'x' in particles and 'y' in particles and 'z' in particles:
-            x_min, x_max = np.min(particles['x']), np.max(particles['x'])
-            y_min, y_max = np.min(particles['y']), np.max(particles['y'])
-            z_min, z_max = np.min(particles['z']), np.max(particles['z'])
-            
-            # Should be within [0, L] where L=1.0 for your deck
-            if not (0.0 <= x_min and x_max <= 1.0):
-                raise Exception(f"Physical X coords out of bounds: [{x_min}, {x_max}]")
-            if not (0.0 <= y_min and y_max <= 1.0):
-                raise Exception(f"Physical Y coords out of bounds: [{y_min}, {y_max}]")
-            if not (0.0 <= z_min and z_max <= 1.0):
-                raise Exception(f"Physical Z coords out of bounds: [{z_min}, {z_max}]")
-
-    suite.run_test("Particle Data (Physical Mode)", test_particle_data_physical)
-    
     # Test 4: Hydro Headers
     def test_hydro_headers():
         hdr = read_binary_header("ehydro/T.0/hydro_bin.0.0")
@@ -155,27 +109,14 @@ def verify_single():
     
     # Test 5: Hydro Physics Recovery
     def test_hydro_physics():
-        hydro = read_binary_hydro("ehydro/T.0/hydro_bin.0.0", 4)
-        if hydro is None:
-            raise Exception("Failed to read hydro data")
-        
-        jx = hydro[0]
-        rho = hydro[3]
-        
-        valid = np.abs(rho) > 1e-15
-        if not np.any(valid):
-            raise Exception("No valid charge density found")
-        
-        ux = np.zeros_like(jx)
-        ux[valid] = jx[valid] / rho[valid]
-        
-        # Verify first interior cell (gid=43)
+        jx, _, _, rho = read_binary_fields("ehydro/T.0/hydro_bin.0.0", 4)
+        if abs(rho[0]) <= 1e-15:
+            raise ValueError("No charge density at the first interior cell")
         expected_ux = 43 * 1.0e-9
-        actual_ux = ux.flatten()[0]
-        
+        actual_ux = jx[0] / rho[0]
         if abs(actual_ux - expected_ux) > 1e-6:
-            raise Exception(f"Hydro physics mismatch: expected {expected_ux}, got {actual_ux}")
-    
+            raise ValueError(f"Hydro physics mismatch: expected {expected_ux}, got {actual_ux}")
+
     suite.run_test("Hydro Physics Recovery", test_hydro_physics)
     
     return suite.summary()
@@ -188,7 +129,7 @@ def verify_4rank():
     suite = TestSuite("Binary 4-Rank")
     
     NX_L, NY_L, NZ_L = 4, 4, 4
-    NX_G, NY_G, NZ_G = 8, 8, 4
+    NX_G, NY_G = 8, 8
     NUM_RANKS = 4
     
     # Test 1: All Files Exist
@@ -208,81 +149,29 @@ def verify_4rank():
     
     # Test 2: Global Field Stitching
     def test_field_stitching():
-        stitched = stitch_m2m_to_global(
-            "field/T.0/fields_bin.0.{rank}",
-            NUM_RANKS,
-            (2, 2, 1),
-            (NZ_L, NY_L, NX_L),
-            var_index=0,
-            file_type='binary'
-        )
-        
-        if stitched is None:
-            raise Exception("Failed to stitch field data")
-        
-        # Verify known global cell (4,4,2) -> gid=164
-        expected = 164.0 + 0.1
-        actual = stitched[1, 3, 3]
-        
-        if abs(actual - expected) > 1e-5:
-            raise Exception(f"Field stitching failed: expected {expected}, got {actual}")
-    
-    suite.run_test("Global Field Stitching", test_field_stitching)
-    
-    # Test 3: Particle Distribution (Test BOTH modes)
-    def test_particle_distribution():
-        # Test Logical Mode
-        total_logical = 0
-        all_ux_logical = []
-        
         for rank in range(NUM_RANKS):
-            fname = f"particle/particles_logical.electron.0.{rank}"
-            particles = read_binary_particles(fname)
-            if particles:
-                total_logical += len(particles['ux'])
-                all_ux_logical.extend(particles['ux'])
-        
-        # Test Physical Mode
-        total_physical = 0
-        all_ux_physical = []
-        
-        for rank in range(NUM_RANKS):
-            fname = f"particle/particles_physical.electron.0.{rank}"
-            particles = read_binary_particles(fname)
-            if particles:
-                total_physical += len(particles['ux'])
-                all_ux_physical.extend(particles['ux'])
-        
-        # Both modes should have same particle count
-        expected_total = NX_G * NY_G * NZ_G
-        if total_logical != expected_total:
-            raise Exception(f"Logical count mismatch: expected {expected_total}, got {total_logical}")
-        if total_physical != expected_total:
-            raise Exception(f"Physical count mismatch: expected {expected_total}, got {total_physical}")
-        
-        # Verify velocity pattern (should be identical in both modes)
-        all_ux_logical_sorted = np.sort(np.array(all_ux_logical))
-        all_ux_physical_sorted = np.sort(np.array(all_ux_physical))
-        
-        expected = []
-        for iz in range(1, NZ_G+1):
-            for iy in range(1, NY_G+1):
-                for ix in range(1, NX_G+1):
-                    gid = iz * NY_G * NX_G + iy * NX_G + ix
-                    expected.append(gid * 1.0e-9)
-        expected = np.sort(np.array(expected))
-        
-        # Check both modes match expected
-        diff_logical = np.max(np.abs(all_ux_logical_sorted - expected))
-        diff_physical = np.max(np.abs(all_ux_physical_sorted - expected))
-        
-        if diff_logical > 1e-5:
-            raise Exception(f"Logical mode velocity mismatch: max diff {diff_logical}")
-        if diff_physical > 1e-5:
-            raise Exception(f"Physical mode velocity mismatch: max diff {diff_physical}")
+            fields = read_binary_fields(f"field/T.0/fields_bin.0.{rank}")
+            ox, oy = (rank % 2) * NX_L, (rank // 2) * NY_L
+            for iz in range(1, NZ_L + 1):
+                for iy in range(1, NY_L + 1):
+                    for ix in range(1, NX_L + 1):
+                        index = ((iz - 1) * NY_L + iy - 1) * NX_L + ix - 1
+                        expected = iz * NY_G * NX_G + (oy + iy) * NX_G + ox + ix + 0.1
+                        actual = fields[0][index]
+                        if not math.isclose(actual, expected, rel_tol=5e-8, abs_tol=1e-6):
+                            raise ValueError(f"Rank {rank}, cell {(ix, iy, iz)}: Ex {actual} != {expected}")
 
-    suite.run_test("Particle Distribution", test_particle_distribution)
-    
+    suite.run_test("Field layout across ranks", test_field_stitching)
+
+    for logical in (True, False):
+        mode = 'logical' if logical else 'physical'
+
+        def test_particles():
+            for rank in range(NUM_RANKS):
+                verify_particle_file(rank, NUM_RANKS, logical)
+
+        suite.run_test(f"Particle associations ({mode})", test_particles)
+
     return suite.summary()
 
 # =============================================================================

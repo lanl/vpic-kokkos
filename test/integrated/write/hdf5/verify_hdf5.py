@@ -13,7 +13,9 @@ import numpy as np
 
 # Add common utilities to path
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', 'common'))
-from verify_utils import *
+from verify_utils import (
+    TestSuite, logical_position, rank_grid, verify_particle_records,
+)
 
 # =============================================================================
 # CONFIGURATION
@@ -37,19 +39,36 @@ def cleanup_test_output():
 # =============================================================================
 # HDF5-SPECIFIC READERS
 # =============================================================================
-def read_hdf5_particles(fname):
-    """Read HDF5 particle data (both M2M and M2O formats)"""
-    if not os.path.exists(fname):
-        return None
-    
-    try:
-        with h5py.File(fname, 'r') as f:
-            assert f.attrs['schema_version'] == 2
-            momentum = f['momentum'][:]
-            return {name:momentum[:,axis] for axis,name in enumerate(('ux','uy','uz'))}
-    except Exception as e:
-        print(f"    [ERR] Failed to read {fname}: {e}")
-        return None
+def hdf5_particle_records(file, ranks, rank, *, logical):
+    """Decode each particle using the geometry of the rank that wrote it."""
+    if not logical:
+        yield from zip(file['position'][:], file['momentum'][:], file['weight'][:])
+        return
+
+    rows = file['particle_grid'][:]
+    owners = range(ranks) if rank is None else (rank,)
+    if len(rows) != len(owners):
+        raise ValueError(f"{file.filename}: wrong number of particle grid rows")
+    seen_rows = set()
+    for row, owner in zip(rows, owners):
+        grid = tuple(tuple(row[k] for k in keys) for keys in (
+            ('nx', 'ny', 'nz'), ('x0', 'y0', 'z0'), ('dx', 'dy', 'dz')))
+        if grid != rank_grid(owner, ranks):
+            raise ValueError(f"{file.filename}: wrong particle grid for rank {owner}: {grid}")
+        start, count = int(row['offset']), int(row['count'])
+        end = start + count
+        entries = set(range(start, end))
+        if start < 0 or count != 64 or end > len(file['weight']) or seen_rows.intersection(entries):
+            raise ValueError(f"{file.filename}: invalid particle slice [{start}:{end}]")
+        seen_rows.update(entries)
+        for offset, voxel, momentum, weight in zip(
+            file['cell_offset'][start:end], file['cell_index'][start:end],
+            file['momentum'][start:end], file['weight'][start:end],
+        ):
+            yield logical_position(offset, voxel, grid), momentum, weight
+    if len(seen_rows) != len(file['weight']):
+        raise ValueError(f"{file.filename}: particle grid does not cover the payload")
+
 
 def verify_physical_particle_layout(ranks):
     """Both coordinate modes use one numeric payload with common momentum/weight."""
@@ -58,7 +77,8 @@ def verify_physical_particle_layout(ranks):
               f"particle/test_particles_m2m.electron.0.{r}.h5") for r in range(ranks)]
     pairs.append(("particle/physical_m2o.electron.0.h5",
                   "particle/test_particles_m2o.electron.0.h5"))
-    for physical, logical in pairs:
+    for i, (physical, logical) in enumerate(pairs):
+        rank = i if i < ranks else None
         with h5py.File(physical) as f, h5py.File(logical) as old:
             assert set(f) == {'position','momentum','weight'}
             assert set(old) == {'cell_offset','cell_index','momentum','weight','particle_grid'}
@@ -76,18 +96,9 @@ def verify_physical_particle_layout(ranks):
                     assert file[key].dtype == np.dtype('<f4')
             assert sum(f[key].id.get_storage_size() for key in f) == n*28
             assert sum(old[key].id.get_storage_size() for key in ('cell_offset','cell_index','momentum','weight')) == n*32
-            np.testing.assert_array_equal(f['momentum'][:], old['momentum'][:])
-            np.testing.assert_array_equal(f['weight'][:], old['weight'][:])
-            expected = np.empty((n,3))
-            for grid in old['particle_grid'][:]:
-                start, count = int(grid['offset']), int(grid['count'])
-                cells = old['cell_index'][start:start+count].astype(np.int64)
-                offsets = old['cell_offset'][start:start+count]
-                nx, ny = int(grid['nx']), int(grid['ny'])
-                indices = [cells%(nx+2), (cells//(nx+2))%(ny+2), cells//((nx+2)*(ny+2))]
-                for axis, name in enumerate('xyz'):
-                    expected[start:start+count,axis] = grid[name+'0'] + (indices[axis]-1+(1+offsets[:,axis])/2)*grid['d'+name]
-            np.testing.assert_allclose(f['position'][:], expected, atol=1e-6)
+            for file, is_logical in ((f, False), (old, True)):
+                verify_particle_records(hdf5_particle_records(file, ranks, rank, logical=is_logical),
+                                        ranks, rank=rank, multipliers=(1, 2, 3))
             wrapper = ET.parse(physical[:-3]+'.xmf')
             refs = wrapper.findall('.//DataItem[@Format="HDF"]')
             assert {ref.text.split(':/')[1] for ref in refs} == set(f)
@@ -170,60 +181,9 @@ def verify_single():
     """Verify single-rank HDF5 output (M2M and M2O modes)"""
     suite = TestSuite("HDF5 Single-Rank")
     suite.run_test("Structured XDMF sample geometry", lambda: verify_structured_xdmf(1))
-    suite.run_test("Physical particle arrays and XDMF", lambda: verify_physical_particle_layout(1))
+    suite.run_test("Particle associations, layouts and XDMF", lambda: verify_physical_particle_layout(1))
     
-    # Test 1: Particle M2M vs M2O Consistency
-    def test_particle_consistency():
-        m2m = read_hdf5_particles("particle/test_particles_m2m.electron.0.0.h5")
-        m2o = read_hdf5_particles("particle/test_particles_m2o.electron.0.h5")
-        
-        if m2m is None or m2o is None:
-            raise Exception("Failed to read particle files")
-        
-        # Check counts match
-        if len(m2m['ux']) != len(m2o['ux']):
-            raise Exception(f"Particle count mismatch: M2M={len(m2m['ux'])}, M2O={len(m2o['ux'])}")
-        
-        # Check data matches (after sorting, since ordering may differ)
-        for comp in ['ux', 'uy', 'uz']:
-            m2m_sorted = np.sort(m2m[comp])
-            m2o_sorted = np.sort(m2o[comp])
-            diff = np.max(np.abs(m2m_sorted - m2o_sorted))
-            if diff > 1e-6:
-                raise Exception(f"Particle {comp} mismatch between M2M and M2O: {diff}")
-    
-    suite.run_test("Particle M2M vs M2O Consistency", test_particle_consistency)
-    
-    # Test 2: Particle Anisotropic Velocity Pattern
-    def test_particle_physics():
-        m2m = read_hdf5_particles("particle/test_particles_m2m.electron.0.0.h5")
-        if m2m is None:
-            raise Exception("Failed to read particle file")
-        
-        # Generate expected pattern (anisotropic: ux=1x, uy=2x, uz=3x)
-        expected_base = []
-        for iz in range(1, NZ+1):
-            for iy in range(1, NY+1):
-                for ix in range(1, NX+1):
-                    gid = iz * NY * NX + iy * NX + ix
-                    expected_base.append(gid * 1.0e-9)
-        expected_base = np.sort(np.array(expected_base))
-        
-        # Verify anisotropy
-        ux_sorted = np.sort(m2m['ux'])
-        uy_sorted = np.sort(m2m['uy'])
-        uz_sorted = np.sort(m2m['uz'])
-        
-        diff_x = np.max(np.abs(ux_sorted - expected_base))
-        diff_y = np.max(np.abs(uy_sorted - expected_base * 2.0))
-        diff_z = np.max(np.abs(uz_sorted - expected_base * 3.0))
-        
-        if max(diff_x, diff_y, diff_z) > 1e-6:
-            raise Exception(f"Particle anisotropy mismatch: X={diff_x:.1e}, Y={diff_y:.1e}, Z={diff_z:.1e}")
-    
-    suite.run_test("Particle Anisotropic Pattern", test_particle_physics)
-    
-    # Test 3: Field M2M vs M2O Consistency
+    # Field M2M vs M2O consistency
     def test_field_consistency():
         components = ['ex', 'ey', 'ez', 'cbx', 'cby', 'cbz']
         
@@ -332,7 +292,7 @@ def verify_4rank():
     """Verify 4-rank HDF5 output (M2M and M2O modes)"""
     suite = TestSuite("HDF5 4-Rank")
     suite.run_test("Structured XDMF sample geometry", lambda: verify_structured_xdmf(4))
-    suite.run_test("Physical particle arrays and XDMF", lambda: verify_physical_particle_layout(4))
+    suite.run_test("Particle associations, layouts and XDMF", lambda: verify_physical_particle_layout(4))
     
     NX_L, NY_L, NZ_L = 4, 4, 4
     NX_G, NY_G, NZ_G = 8, 8, 4
@@ -418,72 +378,6 @@ def verify_4rank():
                 raise Exception(f"Field {comp} M2M stitching != M2O: {diff}")
     
     suite.run_test("Field M2M Stitching Matches M2O", test_field_stitching)
-    
-    # Test 4: Particle M2O Global Distribution
-    def test_particle_m2o():
-        with h5py.File("particle/test_particles_m2o.electron.0.h5", 'r') as f:
-            if 'momentum' not in f:
-                raise Exception("Missing momentum dataset in M2O file")
-            
-            dset = f['momentum']
-            total_particles = len(dset)
-            expected_total = NX_G * NY_G * NZ_G
-            
-            if total_particles != expected_total:
-                raise Exception(f"Particle count mismatch: {total_particles} != {expected_total}")
-            
-            # Verify anisotropic pattern
-            ux = np.sort(dset[:,0])
-            uy = np.sort(dset[:,1])
-            uz = np.sort(dset[:,2])
-            
-            expected_base = []
-            for iz in range(1, NZ_G+1):
-                for iy in range(1, NY_G+1):
-                    for ix in range(1, NX_G+1):
-                        gid = iz * NY_G * NX_G + iy * NX_G + ix
-                        expected_base.append(gid * 1.0e-9)
-            expected_base = np.sort(np.array(expected_base))
-            
-            diff_x = np.max(np.abs(ux - expected_base))
-            diff_y = np.max(np.abs(uy - expected_base * 2.0))
-            diff_z = np.max(np.abs(uz - expected_base * 3.0))
-            
-            if max(diff_x, diff_y, diff_z) > 1e-6:
-                raise Exception(f"Particle anisotropy mismatch: X={diff_x:.1e}, Y={diff_y:.1e}, Z={diff_z:.1e}")
-    
-    suite.run_test("Particle M2O Global Distribution", test_particle_m2o)
-    
-    # Test 5: Particle M2M Aggregation Matches M2O
-    def test_particle_aggregation():
-        # Read M2O data
-        with h5py.File("particle/test_particles_m2o.electron.0.h5", 'r') as f:
-            m2o_ux = np.sort(f['momentum'][:,0])
-            m2o_uy = np.sort(f['momentum'][:,1])
-            m2o_uz = np.sort(f['momentum'][:,2])
-        
-        # Aggregate M2M data
-        all_ux, all_uy, all_uz = [], [], []
-        for rank in range(NUM_RANKS):
-            fname = f"particle/test_particles_m2m.electron.0.{rank}.h5"
-            with h5py.File(fname, 'r') as f:
-                dset = f['momentum']
-                all_ux.extend(dset[:,0])
-                all_uy.extend(dset[:,1])
-                all_uz.extend(dset[:,2])
-        
-        m2m_ux = np.sort(np.array(all_ux))
-        m2m_uy = np.sort(np.array(all_uy))
-        m2m_uz = np.sort(np.array(all_uz))
-        
-        diff_x = np.max(np.abs(m2m_ux - m2o_ux))
-        diff_y = np.max(np.abs(m2m_uy - m2o_uy))
-        diff_z = np.max(np.abs(m2m_uz - m2o_uz))
-        
-        if max(diff_x, diff_y, diff_z) > 1e-6:
-            raise Exception(f"Particle M2M aggregation != M2O: X={diff_x:.1e}, Y={diff_y:.1e}, Z={diff_z:.1e}")
-    
-    suite.run_test("Particle M2M Aggregation Matches M2O", test_particle_aggregation)
     
     # Test 6: Hydro M2M Stitching Matches M2O
     def test_hydro_stitching():

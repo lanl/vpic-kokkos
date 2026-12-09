@@ -205,6 +205,26 @@ endif("${CMAKE_BUILD_TYPE}" STREQUAL "Release")
 string(REPLACE ";" " " string_libraries "${MPI_CXX_LIBRARIES} ${MPI_C_LIBRARIES}")
 set(VPIC_CXX_LIBRARIES "${string_libraries}")
 
+# The two-stage deck scripts invoke the compiler directly, so they do not get
+# CMake's automatic runtime paths for linked MPI libraries. Carry those paths
+# into the shared link flags used by both build-tree and installed scripts.
+if(NOT CMAKE_SKIP_RPATH)
+  set(_vpic_mpi_runtime_dirs "")
+  foreach(_vpic_mpi_library IN LISTS MPI_CXX_LIBRARIES MPI_C_LIBRARIES)
+    if(IS_ABSOLUTE "${_vpic_mpi_library}" AND EXISTS "${_vpic_mpi_library}"
+        AND NOT "${_vpic_mpi_library}" MATCHES "\\.a$")
+      get_filename_component(_vpic_mpi_dir "${_vpic_mpi_library}" DIRECTORY)
+      list(APPEND _vpic_mpi_runtime_dirs "${_vpic_mpi_dir}")
+    endif()
+  endforeach()
+  list(REMOVE_DUPLICATES _vpic_mpi_runtime_dirs)
+  foreach(_vpic_mpi_dir IN LISTS _vpic_mpi_runtime_dirs)
+    # These flags become shell source in the generated scripts.
+    string(REPLACE "'" "'\"'\"'" _vpic_mpi_dir_quoted "${_vpic_mpi_dir}")
+    string(APPEND VPIC_CXX_LIBRARIES " -Wl,-rpath,'${_vpic_mpi_dir_quoted}'")
+  endforeach()
+endif()
+
 #------------------------------------------------------------------------------#
 # OpenMP
 #------------------------------------------------------------------------------#
@@ -769,6 +789,10 @@ endif()
 # Add VPIC integrated test mechanism
 #------------------------------------------------------------------------------#
 
+if(ENABLE_INTEGRATED_TESTS OR ENABLE_UNIT_TESTS)
+  include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/VpicMPILauncher.cmake)
+endif()
+
 if(ENABLE_INTEGRATED_TESTS)
   enable_testing()
 
@@ -793,7 +817,7 @@ if(ENABLE_UNIT_TESTS)
   # Add tests individually
   if (USE_V4)
     add_executable(v4 src/util/v4/test/v4.cc)
-    add_test(NAME v4 COMMAND ${MPIEXEC} ${MPIEXEC_NUMPROC_FLAG} 1 ${MPIEXEC_PREFLAGS} ./v4)
+    add_test(NAME v4 COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} 1 ${VPIC_TEST_MPI_PREFLAGS} ./v4 ${MPIEXEC_POSTFLAGS})
   endif(USE_V4)
 
   # RNG tests
@@ -801,7 +825,7 @@ if(ENABLE_UNIT_TESTS)
   target_link_libraries(rng vpic Kokkos::kokkos)
   get_target_property(OUT rng LINK_LIBRARIES)
 
-  add_test(NAME rng COMMAND ${MPIEXEC} ${MPIEXEC_NUMPROC_FLAG} 1 ${MPIEXEC_PREFLAGS} ./rng)
+  add_test(NAME rng COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} 1 ${VPIC_TEST_MPI_PREFLAGS} ./rng ${MPIEXEC_POSTFLAGS})
 
   add_subdirectory(test/unit)
 

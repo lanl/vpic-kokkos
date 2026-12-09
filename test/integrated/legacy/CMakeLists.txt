@@ -10,8 +10,8 @@ foreach(test ${ALL_TESTS})
 endforeach()
 
 foreach(test ${DEFAULT_ARG_TESTS})
-  add_test(${test} ${MPIEXEC} ${MPIEXEC_NUMPROC_FLAG} 1 ${MPIEXEC_PREFLAGS} ${test} ${MPIEXEC_POSTFLAGS} ${ARGS})
+  add_test(${test} ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} 1 ${VPIC_TEST_MPI_PREFLAGS} ${test} ${MPIEXEC_POSTFLAGS} ${ARGS})
 endforeach()
 
 # TODO: re-enable PCOM once MPI is ready
-#add_test(pcomm ${MPIEXEC} ${MPIEXEC_NUMPROC_FLAG} 8 ${MPIEXEC_PREFLAGS} pcomm ${MPIEXEC_POSTFLAGS} ${ARGS})
+#add_test(pcomm ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} 8 ${VPIC_TEST_MPI_PREFLAGS} pcomm ${MPIEXEC_POSTFLAGS} ${ARGS})

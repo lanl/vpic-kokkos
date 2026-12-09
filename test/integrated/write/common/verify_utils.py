@@ -4,7 +4,8 @@ Shared Utilities for VPIC I/O Test Verification
 Provides common readers, comparison functions, and logging
 """
 
-import numpy as np
+import math
+from itertools import product
 import struct
 import os
 import sys
@@ -18,9 +19,8 @@ def log_pass(msg):
     print(f"[\033[92mPASS\033[0m] {msg}")
 
 def log_fail(msg):
-    """Print red FAIL message and exit"""
+    """Print a failure; the suite records it and returns a nonzero status."""
     print(f"[\033[91mFAIL\033[0m] {msg}")
-    sys.exit(1)
 
 def log_warn(msg):
     """Print yellow WARN message"""
@@ -71,248 +71,98 @@ def read_binary_header(fname):
     }
 
 def read_binary_fields(fname, expected_vars=6):
-    """
-    Read field data from VPIC binary file
-    
-    Args:
-        fname: Binary file path
-        expected_vars: Number of variables to read
-        
-    Returns:
-        numpy array of shape (num_vars, nz, ny, nx)
-    """
+    """Return component-major flat arrays (x fastest, then y and z)."""
     hdr = read_binary_header(fname)
     if hdr is None:
-        return None
-        
+        raise FileNotFoundError(fname)
     vol = hdr['nx'] * hdr['ny'] * hdr['nz']
-    
+    num_vars = hdr['num_vars']
+    if num_vars != expected_vars or vol <= 0:
+        raise ValueError(f"{fname}: invalid grid or number of fields")
     with open(fname, 'rb') as f:
-        f.seek(64)  # Skip header
-        data = np.fromfile(f, dtype=np.float32)
-    
-    # Handle variable count mismatch gracefully
-    num_vars = min(hdr['num_vars'], expected_vars)
-    if data.size < num_vars * vol:
-        log_warn(f"File {fname} truncated: expected {num_vars*vol}, got {data.size}")
-        return None
-        
-    return data[:num_vars * vol].reshape((num_vars, hdr['nz'], hdr['ny'], hdr['nx']))
+        f.seek(64)
+        raw = f.read()
+    values = struct.unpack(f"={num_vars * vol}f", raw)
+    return [values[i * vol:(i + 1) * vol] for i in range(num_vars)]
 
-def read_binary_hydro(fname, expected_vars=4):
-    """
-    Read hydro data from VPIC binary file
-    
-    Args:
-        fname: Binary file path
-        expected_vars: Number of hydro variables (default 4: jx,jy,jz,rho)
-        
-    Returns:
-        numpy array of shape (num_vars, nz, ny, nx)
-    """
-    return read_binary_fields(fname, expected_vars)
 
-def read_binary_particles(fname):
-    """Mode-aware binary particle reader."""
-    data = {"ux": [], "uy": [], "uz": []}
-    
-    if not os.path.exists(fname):
-        return data
-    
-    file_size = os.path.getsize(fname)
-    header_size = 64
-    payload_size = file_size - header_size
-    
-    # Read header to get num_vars (offset 48, int32)
+def read_binary_particles(fname, *, logical):
+    """Yield (position-or-offset, voxel, momentum, weight) records."""
+    hdr = read_binary_header(fname)
+    if hdr is None:
+        raise FileNotFoundError(fname)
+    if hdr['magic'] != 0xBEEF0002 or hdr['num_vars'] != (8 if logical else 7):
+        raise ValueError(f"{fname}: wrong particle header or coordinate mode")
+    record = struct.Struct("=fffi4f" if logical else "=7f")
     with open(fname, 'rb') as f:
-        f.seek(56)
-        num_vars = struct.unpack("I", f.read(4))[0]
-        
-        # Determine particle size from num_vars
-        # Physical mode: num_vars=7 (x,y,z,ux,uy,uz,w)
-        # Logical mode: num_vars=8 (dx,dy,dz,i,ux,uy,uz,w)
-        if num_vars == 7:
-            p_size = 28  # Physical: 7 floats
-            format_str = "fffffff"  # 7 floats
-        else:
-            p_size = 32  # Logical: 3f + 1i + 4f
-            format_str = "fffIffff"
-            
-        count = payload_size // p_size
-        
-        f.seek(header_size)
-        for k in range(count):
-            chunk = f.read(p_size)
-            vals = struct.unpack(format_str, chunk)
-            
-            # Velocity indices differ by mode
-            if num_vars == 7:
-                data["ux"].append(vals[3])  # Physical: x,y,z,[ux],uy,uz,w
-                data["uy"].append(vals[4])
-                data["uz"].append(vals[5])
-            else:
-                data["ux"].append(vals[4])  # Logical: dx,dy,dz,i,[ux],uy,uz,w
-                data["uy"].append(vals[5])
-                data["uz"].append(vals[6])
-    
-    for k in data:
-        data[k] = np.array(data[k])
-    
-    return data
+        f.seek(64)
+        raw = f.read()
+    if len(raw) != hdr['var_mask'] * record.size:
+        raise ValueError(f"{fname}: particle count does not match payload")
+    for row in record.iter_unpack(raw):
+        yield row[:3], row[3] if logical else None, row[-4:-1], row[-1]
 
-# =============================================================================
-# HDF5 HELPERS
-# =============================================================================
 
-def verify_hdf5_structure(fname, expected_datasets, dataset_type='field'):
-    """
-    Verify HDF5 file structure
-    
-    Args:
-        fname: HDF5 file path
-        expected_datasets: List of dataset names
-        dataset_type: 'field', 'hydro', or 'particle'
-        
-    Returns:
-        True if structure valid, False otherwise
-    """
-    try:
-        import h5py
-    except ImportError:
-        log_warn("h5py not available, skipping HDF5 structure check")
-        return False
-        
-    if not os.path.exists(fname):
-        log_fail(f"HDF5 file not found: {fname}")
-        return False
-        
-    with h5py.File(fname, 'r') as f:
-        for ds in expected_datasets:
-            if ds not in f:
-                log_fail(f"Missing dataset: {ds}")
-                return False
-        if dataset_type == 'particle':
-            if f.attrs.get('schema_version') != 2 or 'momentum' not in f or 'weight' not in f:
-                log_fail("Missing versioned numeric particle schema")
-                return False
-                    
-    return True
+def rank_grid(rank, ranks):
+    """The fixed 4x4x4 local fixture; rank order is x fastest."""
+    if ranks not in (1, 4) or not 0 <= rank < ranks:
+        raise ValueError(f"Unknown writer fixture rank: {rank}/{ranks}")
+    origin = (0.0, 0.0, 0.0) if ranks == 1 else (rank % 2, rank // 2, 0.0)
+    spacing = (0.25, 0.25, 0.25 if ranks == 1 else 0.5)
+    return (4, 4, 4), origin, spacing
 
-# =============================================================================
-# COMPARISON UTILITIES
-# =============================================================================
 
-def arrays_close(arr1, arr2, rtol=1e-5, atol=1e-5, name="arrays"):
-    """
-    Compare two arrays with detailed error reporting
-    
-    Returns:
-        True if arrays match within tolerance
-    """
-    if arr1.shape != arr2.shape:
-        log_fail(f"{name}: Shape mismatch {arr1.shape} vs {arr2.shape}")
-        return False
-        
-    diff = np.abs(arr1 - arr2)
-    max_diff = np.max(diff)
-    
-    if max_diff > atol:
-        rel_diff = diff / (np.abs(arr1) + 1e-15)
-        max_rel = np.max(rel_diff)
-        log_warn(f"{name}: Max abs diff {max_diff:.2e}, max rel diff {max_rel:.2e}")
-        return False
-        
-    return True
+def logical_position(offsets, voxel, grid):
+    dims, origin, spacing = grid
+    nx, ny, nz = dims
+    stride_x, stride_xy = nx + 2, (nx + 2) * (ny + 2)
+    iz, rem = divmod(int(voxel), stride_xy)
+    iy, ix = divmod(rem, stride_x)
+    cell = ix, iy, iz
+    if any(not 1 <= i <= n for i, n in zip(cell, dims)):
+        raise ValueError(f"Particle voxel {voxel} is not an interior cell: {cell}")
+    if any(not -1 <= d <= 1 for d in offsets):
+        raise ValueError(f"Invalid particle cell offset {offsets}")
+    return tuple(o + (i - 0.5 + 0.5 * d) * h
+                 for o, i, d, h in zip(origin, cell, offsets, spacing))
 
-def compare_binary_hdf5_fields(bin_fname, h5_fname, field_names, tol=1e-5):
-    """
-    Compare binary and HDF5 field outputs
-    
-    Returns:
-        True if all fields match
-    """
-    try:
-        import h5py
-    except ImportError:
-        log_warn("h5py not available, skipping HDF5 comparison")
-        return False
-        
-    bin_data = read_binary_fields(bin_fname, len(field_names))
-    if bin_data is None:
-        return False
-        
-    with h5py.File(h5_fname, 'r') as f:
-        for i, name in enumerate(field_names):
-            if name not in f:
-                log_fail(f"HDF5 missing field: {name}")
-                return False
-                
-            h5_data = f[name][:]
-            if not arrays_close(bin_data[i], h5_data, atol=tol, name=name):
-                return False
-                
-    return True
 
-# =============================================================================
-# GRID RECONSTRUCTION
-# =============================================================================
+def verify_particle_records(records, ranks, *, multipliers, rank=None):
+    """Compare complete records against independent, cell-keyed deck values."""
+    if len(multipliers) != 3:
+        raise ValueError("Expected three momentum multipliers")
+    _, _, spacing = rank_grid(0, ranks)
+    nx, ny, nz = (4, 4, 4) if ranks == 1 else (8, 8, 4)
+    start = (0, 0, 0) if rank is None else tuple(
+        round(o / h) for o, h in zip(rank_grid(rank, ranks)[1], spacing))
+    shape = (nx, ny, nz) if rank is None else rank_grid(rank, ranks)[0]
+    expected_cells = set(product(*(range(lo + 1, lo + count + 1)
+                                   for lo, count in zip(start, shape))))
+    seen = set()
+    for position, momentum, weight in records:
+        if len(position) != 3 or len(momentum) != 3:
+            raise ValueError("Particle position and momentum must have three components")
+        if not all(math.isfinite(x) for x in position):
+            raise ValueError(f"Nonfinite particle position {position}")
+        cell = tuple(round(x / h + 0.5) for x, h in zip(position, spacing))
+        if cell not in expected_cells or cell in seen or any(
+            not math.isclose(x, (i - 0.5) * h, rel_tol=0, abs_tol=1e-6)
+            for x, i, h in zip(position, cell, spacing)
+        ):
+            raise ValueError(f"Unexpected or duplicate particle at {position}, cell {cell}")
+        seen.add(cell)
+        x, y, z = cell
+        u = (z * ny * nx + y * nx + x) * 1e-9
+        for component, actual, factor in zip(('ux', 'uy', 'uz'), momentum, multipliers):
+            expected = u * factor
+            # Allow float32 storage rounding, but not the smallest 1e-9 gap between cells.
+            if not math.isclose(actual, expected, rel_tol=5e-7, abs_tol=1e-15):
+                raise ValueError(f"Cell {cell}: {component} expected {expected:.9g}, got {actual:.9g}")
+        if weight != 1.0:
+            raise ValueError(f"Cell {cell}: expected unit weight, got {weight}")
+    if seen != expected_cells:
+        raise ValueError(f"Missing {len(expected_cells - seen)} particles; first cell {min(expected_cells - seen)}")
 
-def stitch_m2m_to_global(file_pattern, num_ranks, topology, local_shape,
-                         var_index=0, file_type='binary'):
-    """
-    Stitch M2M output files into global array
-    
-    Args:
-        file_pattern: e.g., "field/T.0/fields.0.{rank}"
-        num_ranks: Total number of ranks
-        topology: (px, py, pz) decomposition
-        local_shape: (nz, ny, nx) per rank
-        var_index: Which variable to extract (for binary)
-        file_type: 'binary' or 'hdf5'
-        
-    Returns:
-        Global array
-    """
-    px, py, pz = topology
-    nz_l, ny_l, nx_l = local_shape
-    nz_g = nz_l * pz
-    ny_g = ny_l * py
-    nx_g = nx_l * px
-    
-    global_arr = np.zeros((nz_g, ny_g, nx_g), dtype=np.float32)
-    
-    for rank in range(num_ranks):
-        # Compute rank offset
-        rx = rank % px
-        ry = (rank // px) % py
-        rz = rank // (px * py)
-        
-        oz = rz * nz_l
-        oy = ry * ny_l
-        ox = rx * nx_l
-        
-        fname = file_pattern.format(rank=rank)
-        
-        if file_type == 'binary':
-            data = read_binary_fields(fname)
-            if data is None:
-                log_warn(f"Failed to read {fname}")
-                continue
-            local_block = data[var_index]
-        else:  # hdf5
-            try:
-                import h5py
-                with h5py.File(fname, 'r') as f:
-                    # Assume single dataset or user specifies
-                    keys = list(f.keys())
-                    local_block = f[keys[0]][:]
-            except:
-                log_warn(f"Failed to read HDF5 {fname}")
-                continue
-                
-        global_arr[oz:oz+nz_l, oy:oy+ny_l, ox:ox+nx_l] = local_block
-        
-    return global_arr
 
 # =============================================================================
 # TEST FRAMEWORK HELPERS
