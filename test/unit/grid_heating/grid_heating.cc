@@ -22,13 +22,14 @@
    the heating is linear in time from the start.  This is not a regime you want
    to run in when correct physics matters.
 
-   This source builds two tests:
+   This source builds one executable with two Catch test cases, selected by
+   tag.  CMake registers each as its own ctest:
 
-   grid_heating_symmetric
+   grid_heating_symmetric (tag [symmetric])
        A 6x6x6 box of cubic cells, dx = 2.5 c/omega_pe, at the origin, with
        64 particles per cell of an ordinary electron (q = -1, m = 1).
 
-   grid_heating_asymmetric (GRID_HEATING_ASYMMETRIC defined)
+   grid_heating_asymmetric (tag [asymmetric])
        Every simplifying symmetry is broken, to catch code that relies on it:
        - 7x5x6 cells of size 2.5 x 2.9 x 2.1 c/omega_pe, so the box is
          17.5 x 14.5 x 12.6.  Counts, sizes and lengths differ in every
@@ -67,6 +68,10 @@
    The rates are close to normally distributed.  The test fails beyond 5 std
    from the reference and warns (but passes) beyond 3 std.
 
+   Only one test case can run per process, because ~vpic_simulation calls
+   Kokkos::finalize and Kokkos cannot be initialized again.  Run one at a time,
+   e.g. ./grid_heating "[asymmetric]".
+
    For measuring reference values, GRID_HEATING_SEED overrides the seed and
    GRID_HEATING_HISTORY names a file to write the energy history to.
 */
@@ -89,6 +94,41 @@
 begin_globals {
     int energies_interval;
 };
+
+// Everything that differs between the two test cases; see the header comment
+struct heating_case {
+    double nx, ny, nz;                      // Cells
+    double hx, hy, hz;                      // Cell size
+    double x0, y0, z0;                      // Low corner
+    double nppc;                            // Particles per cell
+    double q_sp, m_sp;                      // Species charge and mass
+    int sort_interval;
+    double ref_rate, ref_std;               // Reference from many seeds
+};
+
+static const heating_case symmetric_case = {
+    6,    6,    6,
+    2.5,  2.5,  2.5,
+    0,    0,    0,
+    64,
+    -1,   1,
+    0,
+    1.1949e-4, 2.45e-6
+};
+
+static const heating_case asymmetric_case = {
+    7,    5,    6,
+    2.5,  2.9,  2.1,
+    13.7, -5.1, 42.0,
+    63,
+    -2,   4,                                // q^2/m = 1, so omega_pe = 1
+    20,
+    1.1044e-4, 2.40e-6
+};
+
+// The case user_initialization builds, set by the test case before
+// initialize()
+static const heating_case * active_case = nullptr;
 
 // Energy history recorded by user_diagnostics, in code units.  The energy
 // functions sum over all ranks, so every rank holds the global history.
@@ -118,21 +158,13 @@ begin_initialization {
     const double m_e_SI = 9.1093837015e-31;  // kg
     const double mec2   = m_e_SI*c_SI*c_SI;  // J
 
-#ifndef GRID_HEATING_ASYMMETRIC
-    double nx = 6,   ny = 6,   nz = 6;
-    double hx = 2.5, hy = 2.5, hz = 2.5;
-    double x0 = 0,   y0 = 0,   z0 = 0;      // Low corner
-    double nppc = 64;
-    double q_sp = -1, m_sp = 1;             // Species charge and mass
-    int sort_interval = 0;
-#else
-    double nx = 7,    ny = 5,    nz = 6;
-    double hx = 2.5,  hy = 2.9,  hz = 2.1;
-    double x0 = 13.7, y0 = -5.1, z0 = 42.0;
-    double nppc = 63;
-    double q_sp = -2, m_sp = 4;             // q^2/m = 1, so omega_pe = 1
-    int sort_interval = 20;
-#endif
+    const heating_case & hc = *active_case;
+    double nx = hc.nx, ny = hc.ny, nz = hc.nz;
+    double hx = hc.hx, hy = hc.hy, hz = hc.hz;
+    double x0 = hc.x0, y0 = hc.y0, z0 = hc.z0;
+    double nppc = hc.nppc;
+    double q_sp = hc.q_sp, m_sp = hc.m_sp;
+    int sort_interval = hc.sort_interval;
 
     double Lx = nx*hx, Ly = ny*hy, Lz = nz*hz;
 
@@ -252,9 +284,18 @@ static void check_rate( const char * name, double rate, double ref, double std )
     CHECK( nsig < nstd_fail );
 }
 
-TEST_CASE( "Total energy numerical heating rate matches reference",
-           "[heating]" )
+// Run one case to completion and check its heating rate
+static void run_case( const heating_case & hc )
 {
+    // ~vpic_simulation finalizes Kokkos, so a second simulation in the same
+    // process cannot run
+    static bool ran = false;
+    if( ran )
+        FAIL( "Only one grid heating test case can run per process; select "
+              "one by tag, e.g. \"[symmetric]\" or \"[asymmetric]\"" );
+    ran = true;
+
+    active_case = &hc;
     vpic_simulation simulation = vpic_simulation();
     simulation.initialize( 0, NULL );
 
@@ -280,15 +321,6 @@ TEST_CASE( "Total energy numerical heating rate matches reference",
 
     double total_rate = fit_slope( rec_t, rec_total ) / rec_total.front();
 
-    // Reference from many seeds; see the header comment
-#ifndef GRID_HEATING_ASYMMETRIC
-    const double ref_total_rate = 1.1949e-4;
-    const double ref_total_std  = 2.45e-6;
-#else
-    const double ref_total_rate = 1.1044e-4;
-    const double ref_total_std  = 2.40e-6;
-#endif
-
     if( world_rank==0 ) {
         std::cout.precision( 6 );
         std::cout << "E(0) = " << rec_total.front() << ", final E/E(0) = "
@@ -296,7 +328,19 @@ TEST_CASE( "Total energy numerical heating rate matches reference",
     }
 
     check_rate( "Normalized total energy growth rate", total_rate,
-                ref_total_rate, ref_total_std );
+                hc.ref_rate, hc.ref_std );
+}
+
+TEST_CASE( "Symmetric box: total energy heating rate matches reference",
+           "[heating][symmetric]" )
+{
+    run_case( symmetric_case );
+}
+
+TEST_CASE( "Asymmetric box: total energy heating rate matches reference",
+           "[heating][asymmetric]" )
+{
+    run_case( asymmetric_case );
 }
 
 begin_particle_injection {
