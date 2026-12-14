@@ -103,13 +103,16 @@ init_pb_diagnostic();
 void
 finalize_pb_diagnostic(species_t * sp);
 
-/* In boundary_p.cxx */
+/* In boundary_p.cc */
 
+// Process the particles advance_p left on the device's mover lists: absorb,
+// exchange with neighboring ranks and finish their moves, for up to
+// num_comm_round communication rounds.
 void
 boundary_p_kokkos( particle_bc_t       * RESTRICT pbc_list,
-            species_t           * RESTRICT sp_list,
-            field_array_t       * RESTRICT fa
-        );
+                   species_t           * RESTRICT sp_list,
+                   field_array_t       * RESTRICT fa,
+                   int                            num_comm_round );
 
 /* In maxwellian_reflux.c */
 

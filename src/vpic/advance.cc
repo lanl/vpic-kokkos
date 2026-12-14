@@ -165,12 +165,7 @@ int vpic_simulation::advance(void)
     }
   }
 
-  TIC
-    for( int round=0; round<num_comm_round; round++ )
-    {
-      //boundary_p( particle_bc_list, species_list, field_array, accumulator_array );
-      boundary_p_kokkos( particle_bc_list, species_list, field_array );
-    }
+  TIC boundary_p_kokkos( particle_bc_list, species_list, field_array, num_comm_round );
   TOC( boundary_p, num_comm_round );
 
   // Clean up once boundary_p is done: fill the holes left by particles that
