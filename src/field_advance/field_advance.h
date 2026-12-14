@@ -284,11 +284,13 @@ typedef struct field_array {
   k_field_edge_t k_fe_d;             // Kokkos field_edge data (part of field_t) on device
   k_field_edge_t::host_mirror_type k_fe_h; // Kokkos field_edge data on host
 
-  k_field_accum_t k_f_rhob_accum_d;//TODO: Remove when absorbing pbc on device
-  k_field_accum_t::host_mirror_type k_f_rhob_accum_h;
-
+  // Current deposited on the host (emitters, aged particle injection via
+  // move_p), added to jf on the device by reduce_jf.  Code that writes
+  // k_jf_accum_h must set jf_accum_dirty; reduce_jf skips the full-grid copy
+  // when it is not set.
   k_jf_accum_t k_jf_accum_d;
   k_jf_accum_t::host_mirror_type k_jf_accum_h;
+  bool jf_accum_dirty = false;
 
   // Step when the field was last copied to to the host.  The copy can
   // take place at any time during the step, so checking
@@ -316,9 +318,6 @@ typedef struct field_array {
       k_fe_d = k_field_edge_t("k_field_edges", n_fields);
       k_f_h = Kokkos::create_mirror_view(k_f_d);
       k_fe_h = Kokkos::create_mirror_view(k_fe_d);
-
-      k_f_rhob_accum_d = k_field_accum_t("k_rhob_accum", n_fields);
-      k_f_rhob_accum_h = Kokkos::create_mirror_view(k_f_rhob_accum_d);
 
       k_jf_accum_d = k_jf_accum_t("k_jf_accum", n_fields);
       k_jf_accum_h = Kokkos::create_mirror_view(k_jf_accum_d);

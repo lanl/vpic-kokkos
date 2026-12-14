@@ -234,11 +234,6 @@ class species_t {
         }
 
         /**
-         * @brief Copies all the outbound particles and movers to the host.
-         */
-        void copy_outbound_to_host();
-
-        /**
          * @brief Copies all the particles and movers from the device to the host.
          */
         void copy_to_host();
@@ -249,7 +244,8 @@ class species_t {
         void copy_to_device();
 
         /**
-         * @brief Copies all the inbound particles from the host to the device.
+         * @brief Appends the particles boundary_p received (k_pr_d) to the
+         * particle array, on the device.
          */
         void copy_inbound_to_device();
 

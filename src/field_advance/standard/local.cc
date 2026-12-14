@@ -523,6 +523,10 @@ void local_adjust_jf(field_array_t* fa, const grid_t* g) {
 }
 
 void reduce_jf(field_array_t* RESTRICT fa ) {
+  // Nothing was deposited on the host this step
+  if( !fa->jf_accum_dirty ) return;
+  fa->jf_accum_dirty = false;
+
   int n_fields = fa->g->nv;
   auto& kad = fa->k_jf_accum_d;
   auto& kah = fa->k_jf_accum_h;

@@ -40,6 +40,7 @@ emit_child_langmuir( child_langmuir_t * RESTRICT              cl,
   /**/  species_t        * RESTRICT              sp  = cl->sp;
   const interpolator_t   * RESTRICT ALIGNED(128) fi  = cl->ia->i;
   /**/  field_t          * RESTRICT ALIGNED(128) f   = cl->fa->f;
+  cl->fa->jf_accum_dirty = true; // move_p below deposits into k_jf_accum_h
   /**/  accumulator_t    * RESTRICT ALIGNED(128) a   = cl->aa->a;
   /**/  rng_t            * RESTRICT              rng = cl->rng;
 

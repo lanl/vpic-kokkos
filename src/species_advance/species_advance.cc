@@ -275,45 +275,6 @@ species_t::copy_to_device()
 }
 
 void
-species_t::copy_outbound_to_host()
-{
-
-  Kokkos::deep_copy(k_nm_h, k_nm_d);
-  nm = k_nm_h(0);
-
-  auto pm_h_dispx = Kokkos::subview(k_pm_h, std::make_pair(static_cast<size_t>(0), nm), 0);
-  auto pm_d_dispx = Kokkos::subview(k_pm_d, std::make_pair(static_cast<size_t>(0), nm), 0);
-  auto pm_h_dispy = Kokkos::subview(k_pm_h, std::make_pair(static_cast<size_t>(0), nm), 1);
-  auto pm_d_dispy = Kokkos::subview(k_pm_d, std::make_pair(static_cast<size_t>(0), nm), 1);
-  auto pm_h_dispz = Kokkos::subview(k_pm_h, std::make_pair(static_cast<size_t>(0), nm), 2);
-  auto pm_d_dispz = Kokkos::subview(k_pm_d, std::make_pair(static_cast<size_t>(0), nm), 2);
-
-  auto pm_i_h_subview = Kokkos::subview(k_pm_i_h, std::make_pair(static_cast<size_t>(0), nm));
-  auto pm_i_d_subview = Kokkos::subview(k_pm_i_d, std::make_pair(static_cast<size_t>(0), nm));
-
-  Kokkos::deep_copy(pm_h_dispx, pm_d_dispx);
-  Kokkos::deep_copy(pm_h_dispy, pm_d_dispy);
-  Kokkos::deep_copy(pm_h_dispz, pm_d_dispz);
-  Kokkos::deep_copy(pm_i_h_subview, pm_i_d_subview);
-
-  // Avoid capturing this
-  auto& k_particle_movers_h = k_pm_h;
-  auto& k_particle_i_movers_h = k_pm_i_h;
-  auto& movers = pm;
-
-  Kokkos::parallel_for("copy movers to host",
-    host_execution_policy(0, nm) ,
-    KOKKOS_LAMBDA (size_t i) {
-      movers[i].dispx = k_particle_movers_h(i, particle_mover_var::dispx);
-      movers[i].dispy = k_particle_movers_h(i, particle_mover_var::dispy);
-      movers[i].dispz = k_particle_movers_h(i, particle_mover_var::dispz);
-      movers[i].i     = k_particle_i_movers_h(i);
-    });
-
-
-}
-
-void
 species_t::copy_inbound_to_device()
 {
 

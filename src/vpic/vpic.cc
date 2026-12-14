@@ -321,9 +321,6 @@ void restore_kokkos(vpic_simulation& simulation, const char * fbase)
     new(&fa->k_f_h) k_field_t::host_mirror_type();
     new(&fa->k_fe_h) k_field_edge_t::host_mirror_type();
 
-    new(&fa->k_f_rhob_accum_d) k_field_accum_t();
-    new(&fa->k_f_rhob_accum_h) k_field_accum_t::host_mirror_type();
-
     new(&fa->k_jf_accum_d) k_jf_accum_t();
     new(&fa->k_jf_accum_h) k_jf_accum_t::host_mirror_type();
 

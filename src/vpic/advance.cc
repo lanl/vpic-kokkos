@@ -84,12 +84,11 @@ int vpic_simulation::advance(void)
   //field_array->k_field_sa_d.reset();
   KOKKOS_TOC( field_sa_contributions, 1);
 
-  // Copy particle movers back to host
-  KOKKOS_TIC();
+  // Movers stay on the device for boundary_p; only their count is on the
+  // host (copied by advance_p)
   LIST_FOR_EACH( sp, species_list ) {
-    sp->copy_outbound_to_host();
+    sp->nm = sp->k_nm_h(0);
   }
-  KOKKOS_TOC( PARTICLE_DATA_MOVEMENT, 1);
 
   // Because the partial position push when injecting aged particles might
   // place those particles onto the guard list (boundary interaction) and
@@ -174,8 +173,8 @@ int vpic_simulation::advance(void)
     }
   TOC( boundary_p, num_comm_round );
 
-  // Clean_up once boundary p is done
-  // Copy back the right data to GPU
+  // Clean up once boundary_p is done: fill the holes left by particles that
+  // moved out, then append the particles that were received.
   // Device
   // Touches particles, particle_movers
   LIST_FOR_EACH( sp, species_list )
@@ -197,7 +196,7 @@ int vpic_simulation::advance(void)
       sp->np -= nm;
       KOKKOS_TOC( BACKFILL, 1);
 
-      // Copy data for copies back to device
+      // Append received particles (device to device)
       KOKKOS_TIC();
         sp->copy_inbound_to_device();
       KOKKOS_TOC( PARTICLE_DATA_MOVEMENT, 1);
@@ -224,8 +223,9 @@ int vpic_simulation::advance(void)
   //  TOC( unload_accumulator, 1 );
   //}
 
-  // Must move all the current from boundary_p that is on the host to the device
-  // TODO: The interior should all be zero, so it can be ignored.
+  // Add current deposited on the host (emitters, aged injection) to the
+  // device.  boundary_p deposits directly on the device, so this is a no-op
+  // unless host code deposited this step.
   KOKKOS_TIC();
   FAK->reduce_jf(field_array);
   KOKKOS_TOC( JF_ACCUM_DATA_MOVEMENT, 1);

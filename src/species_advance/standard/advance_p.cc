@@ -1182,27 +1182,9 @@ advance_p( /**/  species_t            * RESTRICT sp,
   KOKKOS_TOC( advance_p, 1);
 
   KOKKOS_TIC();
-  // I need to know the number of movers that got populated so I can call the
-  // compress. Let's copy it back
+  // The number of movers is needed on the host to size boundary_p and the
+  // compressor.  The movers and particle copies themselves stay on the device.
   Kokkos::deep_copy(sp->k_nm_h, sp->k_nm_d);
-  // TODO: which way round should this copy be?
-
-  //  int nm = sp->k_nm_h(0);
-
-  //  printf("nm = %d \n", nm);
-
-  // Copy particle mirror movers back so we have their data safe. Ready for
-  // boundary_p_kokkos
-  auto pc_d_subview  = Kokkos::subview(sp->k_pc_d,   std::make_pair(static_cast<size_t>(0), sp->k_nm_h(0)), Kokkos::ALL);
-  auto pci_d_subview = Kokkos::subview(sp->k_pc_i_d, std::make_pair(static_cast<size_t>(0), sp->k_nm_h(0)));
-  auto pc_h_subview  = Kokkos::subview(sp->k_pc_h,   std::make_pair(static_cast<size_t>(0), sp->k_nm_h(0)), Kokkos::ALL);
-  auto pci_h_subview = Kokkos::subview(sp->k_pc_i_h, std::make_pair(static_cast<size_t>(0), sp->k_nm_h(0)));
-
-  Kokkos::deep_copy(pc_h_subview, pc_d_subview);
-  Kokkos::deep_copy(pci_h_subview, pci_d_subview);
-  //  Kokkos::deep_copy(sp->k_pc_h, sp->k_pc_d);
-  //  Kokkos::deep_copy(sp->k_pc_i_h, sp->k_pc_i_d);
-
   KOKKOS_TOC( PARTICLE_DATA_MOVEMENT, 1);
 }
 

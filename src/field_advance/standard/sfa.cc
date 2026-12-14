@@ -225,10 +225,6 @@ new_standard_field_array( grid_t           * RESTRICT g,
   //MALLOC( fa, 1 );
   fa = new field_array_t(g->nv, xyz_sz, yzx_sz, zxy_sz);
 
-  // Zero host accum array
-  Kokkos::parallel_for("Clear rhob accumulation array on host", host_execution_policy(0, g->nv), KOKKOS_LAMBDA (int i) {
-          fa->k_f_rhob_accum_h(i) = 0;
-          });
   if(!world_rank) fprintf(stderr, "Mallocing %.4f GiB for the fields\n",
           (double (g->nv*sizeof(field_t)))/pow(2,30));
 
