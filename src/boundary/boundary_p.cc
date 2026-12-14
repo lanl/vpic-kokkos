@@ -106,6 +106,10 @@ boundary_p_kokkos(
   const int64_t rangel = g->rangel;
   const int64_t rangeh = g->rangeh;
   const int64_t rangem = g->range[world_size];
+  const int nx = g->nx, ny = g->ny, nz = g->nz;
+  const float cx = 0.25 * g->rdy * g->rdz / g->dt;
+  const float cy = 0.25 * g->rdz * g->rdx / g->dt;
+  const float cz = 0.25 * g->rdx * g->rdy / g->dt;
 
   int bc[6], shared[6];
   int64_t range[6];
@@ -236,14 +240,23 @@ boundary_p_kokkos(
                 if (sp->pb_diag->enable)
                     pbd_write_to_buffer(sp, kparticle_move_h, kparticle_move_i_h, copy_index);
 
-                k_accumulate_rhob_single_cpu(
-                        krhob_accum_h,
-                        kparticle_move_h,
-                        kparticle_move_i_h,
-                        copy_index,
-                        g,
-                        qsp
+                float w[8];
+                const int v = kparticle_move_i_h(copy_index);
+                rhob_weights(
+                        kparticle_move_h(copy_index, particle_var::dx),
+                        kparticle_move_h(copy_index, particle_var::dy),
+                        kparticle_move_h(copy_index, particle_var::dz),
+                        kparticle_move_h(copy_index, particle_var::w),
+                        v, qsp*g->r8V, g->nx, g->ny, g->nz, g->sy, g->sz, w
                 );
+                krhob_accum_h(v)                 += w[0];
+                krhob_accum_h(v+1)               += w[1];
+                krhob_accum_h(v+g->sy)           += w[2];
+                krhob_accum_h(v+g->sy+1)         += w[3];
+                krhob_accum_h(v+g->sz)           += w[4];
+                krhob_accum_h(v+g->sz+1)         += w[5];
+                krhob_accum_h(v+g->sz+g->sy)     += w[6];
+                krhob_accum_h(v+g->sz+g->sy+1)   += w[7];
                 //accumulate_rhob( f, p0+i, g, sp_q );
 
                 // No need to backfill, as the removed the particle already
@@ -437,72 +450,51 @@ boundary_p_kokkos(
         auto& particle_send = sp_[id]->k_pc_h;
         auto& particle_send_i = sp_[id]->k_pc_i_h;
 
-        size_t write_index = sp_[id]->num_to_copy;
+        particle_t p = { pi->dx, pi->dy, pi->dz, pi->i,
+                         pi->ux, pi->uy, pi->uz, pi->w };
+        particle_mover_t pmv;
+        pmv.dispx = pi->dispx; pmv.dispy = pi->dispy; pmv.dispz = pi->dispz;
+        pmv.i = 0; // Unused: the particle is held in p, not in an array
 
-        // Write out received particle data
-        //p[np].dx=pi->dx;
-        //p[np].dy=pi->dy;
-        //p[np].dz=pi->dz;
-        //p[np].ux=pi->ux;
-        //p[np].uy=pi->uy;
-        //p[np].uz=pi->uz;
-        //p[np].i=pi->i;
-        //p[np].w=pi->w;
-
-        // Should write from 0..nm
-        particle_recv(write_index, particle_var::dx) = pi->dx;
-        particle_recv(write_index, particle_var::dy) = pi->dy;
-        particle_recv(write_index, particle_var::dz) = pi->dz;
-        particle_recv(write_index, particle_var::ux) = pi->ux;
-        particle_recv(write_index, particle_var::uy) = pi->uy;
-        particle_recv(write_index, particle_var::uz) = pi->uz;
-        particle_recv(write_index, particle_var::w)  = pi->w;
-
-        int pii = pi->i;
-        particle_recv_i(write_index) = pii;
-
-        // track how many particles we buffer up here
-        sp_[id]->num_to_copy++;
-
-        // Don't update np yet, we have not copied it back
-        //sp_np[id] = np+1;
-
-        pm[nm].dispx=pi->dispx; pm[nm].dispy=pi->dispy; pm[nm].dispz=pi->dispz;
-
-        //pm[nm].i=np;
-        pm[nm].i = write_index; // Try tell it the index we wrote to
-
-        // FIXME: this relies on serial for now -- maybe bad?
-        //sp_nm[id] = nm + move_p( p, pm+nm, a0, g, sp_q[id] );
-        int ret_code = move_p_kokkos_host_serial(
-                particle_recv,
-                particle_recv_i,
-                &(pm[nm]),
-                fa->k_jf_accum_h,
-                g,
-                sp_[id]->g->k_neighbor_h,
-                rangel,
-                rangeh,
-                sp_[id]->q
+        const int ret_code = move_p_kokkos_local<accumulator_var::jx,
+                                                 accumulator_var::jy,
+                                                 accumulator_var::jz>(
+                p, pmv, fa->k_jf_accum_h, g->k_neighbor_h,
+                rangel, rangeh, nx, ny, nz, cx, cy, cz, sp_[id]->q
         );
-
-        size_t keep_id = nm + ret_code - 1;
-        sp_nm[id] = keep_id+1; // +1 to convert from index to count:w
 
         if (ret_code)
         {
-            // We don't want to keep this guy, so nudge him off the end
-            sp_[id]->num_to_copy--;
+            // Still in flight: queue it on the "send" array for next round
+            const size_t keep_id = nm;
+            sp_nm[id] = nm + 1;
 
-            // And more him to the "send" array for next iter
-            particle_send(keep_id, particle_var::dx) = particle_recv(write_index, particle_var::dx);
-            particle_send(keep_id, particle_var::dy) = particle_recv(write_index, particle_var::dy);
-            particle_send(keep_id, particle_var::dz) = particle_recv(write_index, particle_var::dz);
-            particle_send(keep_id, particle_var::ux) = particle_recv(write_index, particle_var::ux);
-            particle_send(keep_id, particle_var::uy) = particle_recv(write_index, particle_var::uy);
-            particle_send(keep_id, particle_var::uz) = particle_recv(write_index, particle_var::uz);
-            particle_send(keep_id, particle_var::w)  = particle_recv(write_index, particle_var::w);
-            particle_send_i(keep_id)  = particle_recv_i(write_index);
+            particle_send(keep_id, particle_var::dx) = p.dx;
+            particle_send(keep_id, particle_var::dy) = p.dy;
+            particle_send(keep_id, particle_var::dz) = p.dz;
+            particle_send(keep_id, particle_var::ux) = p.ux;
+            particle_send(keep_id, particle_var::uy) = p.uy;
+            particle_send(keep_id, particle_var::uz) = p.uz;
+            particle_send(keep_id, particle_var::w)  = p.w;
+            particle_send_i(keep_id) = p.i;
+
+            pm[keep_id].dispx = pmv.dispx;
+            pm[keep_id].dispy = pmv.dispy;
+            pm[keep_id].dispz = pmv.dispz;
+        }
+        else
+        {
+            // Came to rest locally: buffer it to append to the particle list
+            const size_t write_index = sp_[id]->num_to_copy++;
+
+            particle_recv(write_index, particle_var::dx) = p.dx;
+            particle_recv(write_index, particle_var::dy) = p.dy;
+            particle_recv(write_index, particle_var::dz) = p.dz;
+            particle_recv(write_index, particle_var::ux) = p.ux;
+            particle_recv(write_index, particle_var::uy) = p.uy;
+            particle_recv(write_index, particle_var::uz) = p.uz;
+            particle_recv(write_index, particle_var::w)  = p.w;
+            particle_recv_i(write_index) = p.i;
         }
 
       }

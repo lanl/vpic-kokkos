@@ -373,14 +373,6 @@ void k_accumulate_rhob(
             const float qsp,
             const size_t nm);
 
-void k_accumulate_rhob_single_cpu(
-            k_field_t& kfield,
-            k_particles_t& kpart,
-            k_particles_i_t& kpart_i,
-            const int i,
-            const grid_t* g,
-            const float qsp
-);
 
 // In hydro_p.c
 
@@ -665,70 +657,68 @@ move_p_kokkos(
   return 0; // Return "mover not in use"
 }
 
-// this has no data race protection for write into the accumulators
-template<class particle_view_t, class particle_i_view_t, class neighbor_view_t, class accum_view_t>
+/**
+ * @brief Move a particle held in registers (not in a particle array) and
+ * deposit its current.
+ *
+ * Same algorithm as move_p_kokkos, but the particle and mover are local
+ * copies.  Used by boundary_p for particles received from other ranks, which
+ * live in injector buffers rather than in the particle array.
+ *
+ * Current is added as jf(voxel, JX/JY/JZ) += ... in the field (not
+ * accumulator) layout, e.g. JX = field_var::jfx on the field array or
+ * JX = accumulator_var::jx on k_jf_accum.  The deposit uses plain +=, so
+ * pass a view with Kokkos::MemoryTraits<Kokkos::Atomic> when calling from a
+ * parallel region.
+ *
+ * Refactored from move_p_kokkos_host_serial, following the version in
+ * origin/parallel_boundary_p (N. Tan).
+ *
+ * @return 0 if the particle came to rest in a local cell; 1 if it hit a
+ * non-local boundary, in which case p.i = 8*voxel + face and pm holds the
+ * remaining displacement.
+ */
+template<int JX, int JY, int JZ, class jf_view_t, class neighbor_view_t>
+KOKKOS_INLINE_FUNCTION
 int
-move_p_kokkos_host_serial(
-    const particle_view_t& k_particles,
-    const particle_i_view_t& k_particles_i,
-    particle_mover_t* ALIGNED(16) pm,
-    accum_view_t& k_jf_accum,
-    const grid_t* g,
-    neighbor_view_t& d_neighbor,
-    int64_t rangel,
-    int64_t rangeh,
+move_p_kokkos_local(
+    particle_t& p,
+    particle_mover_t& pm,
+    const jf_view_t& jf,
+    const neighbor_view_t& d_neighbor,
+    const int64_t rangel,
+    const int64_t rangeh,
+    const int nx,
+    const int ny,
+    const int nz,
+    const float cx,
+    const float cy,
+    const float cz,
     const float qsp
 )
 {
-  const int nx = g->nx;
-  const int ny = g->ny;
-  const int nz = g->nz;
-  float cx = 0.25 * g->rdy * g->rdz / g->dt;
-  float cy = 0.25 * g->rdz * g->rdx / g->dt;
-  float cz = 0.25 * g->rdx * g->rdy / g->dt;
-
-  #define p_dx    k_particles(pi, particle_var::dx)
-  #define p_dy    k_particles(pi, particle_var::dy)
-  #define p_dz    k_particles(pi, particle_var::dz)
-  #define p_ux    k_particles(pi, particle_var::ux)
-  #define p_uy    k_particles(pi, particle_var::uy)
-  #define p_uz    k_particles(pi, particle_var::uz)
-  #define p_w     k_particles(pi, particle_var::w)
-  #define pii     k_particles_i(pi)
-
-  //#define local_pm_dispx  k_local_particle_movers(0, particle_mover_var::dispx)
-  //#define local_pm_dispy  k_local_particle_movers(0, particle_mover_var::dispy)
-  //#define local_pm_dispz  k_local_particle_movers(0, particle_mover_var::dispz)
-  //#define local_pm_i      k_local_particle_movers(0, particle_mover_var::pmi)
-
-
   float s_midx, s_midy, s_midz;
   float s_dispx, s_dispy, s_dispz;
   float s_dir[3];
-  float v0, v1, v2, v3, v4, v5, q;
+  float v0, v1, v2, v3, v4, v5;
   int axis, face;
   int64_t neighbor;
-  //int pi = int(local_pm_i);
-  size_t pi = pm->i;
 
-  q = qsp*p_w;
+  float* const pos  = &(p.dx);
+  float* const mom  = &(p.ux);
+  float* const disp = &(pm.dispx);
 
-    //printf("in move %d \n", pi);
+  const float q = qsp*p.w;
 
   for(;;) {
-    int ii = pii;
-    s_midx = p_dx;
-    s_midy = p_dy;
-    s_midz = p_dz;
+    const int ii = p.i;
+    s_midx = p.dx;
+    s_midy = p.dy;
+    s_midz = p.dz;
 
-
-    s_dispx = pm->dispx;
-    s_dispy = pm->dispy;
-    s_dispz = pm->dispz;
-
-    //printf("pre axis %d x %e y %e z %e \n", axis, p_dx, p_dy, p_dz);
-
-    //printf("disp x %e y %e z %e \n", s_dispx, s_dispy, s_dispz);
+    s_dispx = pm.dispx;
+    s_dispy = pm.dispy;
+    s_dispz = pm.dispz;
 
     s_dir[0] = (s_dispx>0) ? 1 : -1;
     s_dir[1] = (s_dispy>0) ? 1 : -1;
@@ -765,8 +755,6 @@ move_p_kokkos_host_serial(
     // current quadrant in a time-step
     v5 = q*s_dispx*s_dispy*s_dispz*(1.f/3.f);
 
-    //a = (float *)(&d_accumulators[ci]);
-
 #   define accumulate_j(X,Y,Z)                                        \
     v4  = q*s_disp##X;    /* v2 = q ux                            */  \
     v1  = v4*s_mid##Y;    /* v1 = q ux dy                         */  \
@@ -781,47 +769,51 @@ move_p_kokkos_host_serial(
     v0 += v5;             /* v0 = q ux [ (1-dy)(1-dz) + uy*uz/3 ] */  \
     v1 -= v5;             /* v1 = q ux [ (1+dy)(1-dz) - uy*uz/3 ] */  \
     v2 -= v5;             /* v2 = q ux [ (1-dy)(1+dz) - uy*uz/3 ] */  \
-    v3 += v5;             /* v3 = q ux [ (1+dy)(1+dz) + uy*uz/3 ] */ 
+    v3 += v5;             /* v3 = q ux [ (1+dy)(1+dz) + uy*uz/3 ] */
 
     int iii = ii;
-    int zi = iii/((nx+2)*(ny+2));
+    const int zi = iii/((nx+2)*(ny+2));
     iii -= zi*(nx+2)*(ny+2);
-    int yi = iii/(nx+2);
-    int xi = iii - yi*(nx+2);
+    const int yi = iii/(nx+2);
+    const int xi = iii - yi*(nx+2);
+    const int ax  = VOXEL(xi+1, yi,   zi,   nx, ny, nz);
+    const int ay  = VOXEL(xi,   yi+1, zi,   nx, ny, nz);
+    const int az  = VOXEL(xi,   yi,   zi+1, nx, ny, nz);
+    const int ayz = VOXEL(xi,   yi+1, zi+1, nx, ny, nz);
+    const int azx = VOXEL(xi+1, yi,   zi+1, nx, ny, nz);
+    const int axy = VOXEL(xi+1, yi+1, zi,   nx, ny, nz);
+
     accumulate_j(x,y,z);
-    k_jf_accum(ii, accumulator_var::jx) += cx*v0;
-    k_jf_accum(VOXEL(xi,yi+1,zi,nx,ny,nz), accumulator_var::jx) += cx*v1;
-    k_jf_accum(VOXEL(xi,yi,zi+1,nx,ny,nz), accumulator_var::jx) += cx*v2;
-    k_jf_accum(VOXEL(xi,yi+1,zi+1,nx,ny,nz), accumulator_var::jx) += cx*v3;
+    jf(ii,  JX) += cx*v0;
+    jf(ay,  JX) += cx*v1;
+    jf(az,  JX) += cx*v2;
+    jf(ayz, JX) += cx*v3;
 
     accumulate_j(y,z,x);
-    k_jf_accum(ii, accumulator_var::jy) += cy*v0;
-    k_jf_accum(VOXEL(xi,yi,zi+1,nx,ny,nz), accumulator_var::jy) += cy*v1;
-    k_jf_accum(VOXEL(xi+1,yi,zi,nx,ny,nz), accumulator_var::jy) += cy*v2;
-    k_jf_accum(VOXEL(xi+1,yi,zi+1,nx,ny,nz), accumulator_var::jy) += cy*v3;
+    jf(ii,  JY) += cy*v0;
+    jf(az,  JY) += cy*v1;
+    jf(ax,  JY) += cy*v2;
+    jf(azx, JY) += cy*v3;
 
     accumulate_j(z,x,y);
-    k_jf_accum(ii, accumulator_var::jz) += cz*v0;
-    k_jf_accum(VOXEL(xi+1,yi,zi,nx,ny,nz), accumulator_var::jz) += cz*v1;
-    k_jf_accum(VOXEL(xi,yi+1,zi,nx,ny,nz), accumulator_var::jz) += cz*v2;
-    k_jf_accum(VOXEL(xi+1,yi+1,zi,nx,ny,nz), accumulator_var::jz) += cz*v3;
+    jf(ii,  JZ) += cz*v0;
+    jf(ax,  JZ) += cz*v1;
+    jf(ay,  JZ) += cz*v2;
+    jf(axy, JZ) += cz*v3;
 
 #   undef accumulate_j
 
     // Compute the remaining particle displacment
-    pm->dispx -= s_dispx;
-    pm->dispy -= s_dispy;
-    pm->dispz -= s_dispz;
+    pm.dispx -= s_dispx;
+    pm.dispy -= s_dispy;
+    pm.dispz -= s_dispz;
 
-    //printf("pre axis %d x %e y %e z %e disp x %e y %e z %e\n", axis, p_dx, p_dy, p_dz, s_dispx, s_dispy, s_dispz);
     // Compute the new particle offset
-    p_dx += s_dispx+s_dispx;
-    p_dy += s_dispy+s_dispy;
-    p_dz += s_dispz+s_dispz;
+    p.dx += s_dispx+s_dispx;
+    p.dy += s_dispy+s_dispy;
+    p.dz += s_dispz+s_dispz;
 
     // If an end streak, return success (should be ~50% of the time)
-    //printf("axis %d x %e y %e z %e disp x %e y %e z %e\n", axis, p_dx, p_dy, p_dz, s_dispx, s_dispy, s_dispz);
-
     if( axis==3 ) break;
 
     // Determine if the particle crossed into a local cell or if it
@@ -832,29 +824,18 @@ move_p_kokkos_host_serial(
     // +/-1 _exactly_ for the particle.
 
     v0 = s_dir[axis];
-    k_particles(pi, particle_var::dx + axis) = v0; // Avoid roundoff fiascos--put the particle
-                           // _exactly_ on the boundary.
+    pos[axis] = v0; // Avoid roundoff fiascos--put the particle
+                    // _exactly_ on the boundary.
     face = axis; if( v0>0 ) face += 3;
 
-    // TODO: clean this fixed index to an enum
-    //neighbor = g->neighbor[ 6*ii + face ];
     neighbor = d_neighbor( 6*ii + face );
-
-    // TODO: these two if statements used to be marked UNLIKELY,
-    // but that intrinsic doesn't work on GPU.
-    // for performance portability, maybe specialize UNLIKELY
-    // for CUDA mode and put it back
-
 
     if( neighbor==reflect_particles ) {
       // Hit a reflecting boundary condition.  Reflect the particle
       // momentum and remaining displacement and keep moving the
       // particle.
-      k_particles(pi, particle_var::ux + axis) = -k_particles(pi, particle_var::ux + axis);
-      // Clearer and works with AMD GPUs
-      float* disp = static_cast<float*>(&(pm->dispx));
+      mom[axis]  = -mom[axis];
       disp[axis] = -disp[axis];
-
       continue;
     }
 
@@ -862,130 +843,71 @@ move_p_kokkos_host_serial(
       // Cannot handle the boundary condition here.  Save the updated
       // particle position, face it hit and update the remaining
       // displacement in the particle mover.
-      pii = 8*pii + face;
+      p.i = 8*p.i + face;
       return 1; // Return "mover still in use"
-      }
+    }
 
     // Crossed into a normal voxel.  Update the voxel index, convert the
     // particle coordinate system and keep moving the particle.
 
-    pii = neighbor - rangel;
+    p.i = neighbor - rangel;
     /**/                         // Note: neighbor - rangel < 2^31 / 6
-    k_particles(pi, particle_var::dx + axis) = -v0;      // Convert coordinate system
+    pos[axis] = -v0;             // Convert coordinate system
   }
-  #undef p_dx
-  #undef p_dy
-  #undef p_dz
-  #undef p_ux
-  #undef p_uy
-  #undef p_uz
-  #undef p_w
-  #undef pii
-
-  //#undef local_pm_dispx
-  //#undef local_pm_dispy
-  //#undef local_pm_dispz
-  //#undef local_pm_i
   return 0; // Return "mover not in use"
 }
 
-// TODO: this bascially duplicates funcitonality in rho_p.cc and should be DRY'd
-template<typename kf_t, typename kp_t, typename kpi_t> // k_field_t, k_particles_t, k_particles_i_t
-void k_accumulate_rhob_single_cpu(
-        kf_t& k_rhob_accum,
-        kp_t& kpart,
-        kpi_t& kpart_i,
-        const int i,
-        const grid_t* g,
-        const float qsp
+/**
+ * @brief Trilinear bound-charge weights for one absorbed particle.
+ *
+ * Fills w[0..7] with the charge to add to voxels v, v+1, v+sy, v+sy+1, v+sz,
+ * v+sz+1, v+sz+sy, v+sz+sy+1 (in that order), where v is the particle's
+ * voxel.  Includes the doubling at the local domain edges done by
+ * accumulate_rhob.  qr8V = qsp*g->r8V.
+ *
+ * Refactored from k_accumulate_rhob_single_cpu.
+ */
+KOKKOS_INLINE_FUNCTION
+void
+rhob_weights(
+    const float dx, const float dy, const float dz,
+    const float weight, const int v, const float qr8V,
+    const int nx, const int ny, const int nz,
+    const int sy, const int sz,
+    float w[8]
 )
 {
-    // Extract grid vars
-    const float r8V = g->r8V;
-    const int nx = g->nx;
-    const int ny = g->ny;
-    const int nz = g->nz;
-    const int sy = g->sy;
-    const int sz = g->sz;
+  float w0 = dx, w1 = dy, w7 = qr8V*weight;
 
-    // Kernel
-    //float w0 = p->dx, w1 = p->dy, w2, w3, w4, w5, w6, w7, dz = p->dz;
-    //int v = p->i, x, y, z, sy = g->sy, sz = g->sz;
-    //w7 = (qsp*g->r8V)*p->w;
-    float w0 = kpart(i, particle_var::dx);
-    float w1 = kpart(i, particle_var::dy);
-    float w7 = (qsp * r8V) * kpart(i, particle_var::w);
-    float dz = kpart(i, particle_var::dz);
-    int v = kpart_i(i);
-    //printf("\n Vars are %g, %g, %g %g\n", w0, w1, w7, dz);
+  float w6 = w7 - w0 * w7;
+  w7 = w7 + w0 * w7;
+  float w4 = w6 - w1 * w6;
+  float w5 = w7 - w1 * w7;
+  w6 = w6 + w1 * w6;
+  w7 = w7 + w1 * w7;
+  w0 = w4 - dz * w4;
+  w1 = w5 - dz * w5;
+  float w2 = w6 - dz * w6;
+  float w3 = w7 - dz * w7;
+  w4 = w4 + dz * w4;
+  w5 = w5 + dz * w5;
+  w6 = w6 + dz * w6;
+  w7 = w7 + dz * w7;
 
-    float w6 = w7 - w0 * w7;
-    w7 = w7 + w0 * w7;
-    float w4 = w6 - w1 * w6;
-    float w5 = w7 - w1 * w7;
-    w6 = w6 + w1 * w6;
-    w7 = w7 + w1 * w7;
-    w0 = w4 - dz * w4;
-    w1 = w5 - dz * w5;
-    float w2 = w6 - dz * w6;
-    float w3 = w7 - dz * w7;
-    w4 = w4 + dz * w4;
-    w5 = w5 + dz * w5;
-    w6 = w6 + dz * w6;
-    w7 = w7 + dz * w7;
+  int x = v;
+  const int z = x/sz;
+  if(z == 1)  { w0 += w0; w1 += w1; w2 += w2; w3 += w3; }
+  if(z == nz) { w4 += w4; w5 += w5; w6 += w6; w7 += w7; }
+  x -= sz * z;
+  const int y = x/sy;
+  if(y == 1)  { w0 += w0; w1 += w1; w4 += w4; w5 += w5; }
+  if(y == ny) { w2 += w2; w3 += w3; w6 += w6; w7 += w7; }
+  x -= sy * y;
+  if(x == 1)  { w0 += w0; w2 += w2; w4 += w4; w6 += w6; }
+  if(x == nx) { w1 += w1; w3 += w3; w5 += w5; w7 += w7; }
 
-    int x = v;
-    int z = x/sz;
-    if(z == 1) {
-        w0 += w0;
-        w1 += w1;
-        w2 += w2;
-        w3 += w3;
-    }
-    if(z == nz) {
-        w4 += w4;
-        w5 += w5;
-        w6 += w6;
-        w7 += w7;
-    }
-    x -= sz * z;
-    int y = x/sy;
-    if(y == 1) {
-        w0 += w0;
-        w1 += w1;
-        w4 += w4;
-        w5 += w5;
-    }
-    if(y == ny) {
-        w2 += w2;
-        w3 += w3;
-        w6 += w6;
-        w7 += w7;
-    }
-    x -= sy * y;
-    if(x == 1) {
-        w0 += w0;
-        w2 += w2;
-        w4 += w4;
-        w6 += w6;
-    }
-    if(x == nx) {
-        w1 += w1;
-        w3 += w3;
-        w5 += w5;
-        w7 += w7;
-    }
-    //printf("Absorbing %d into %d for %e %e %e %e %e %e %e %e \n", i, v, w0, w1, w2, w3, w4, w5, w6, w7);
-    // Save the bound charge to an accumulator array to be added to rhob on the
-    // device later
-    k_rhob_accum(v) += w0;
-    k_rhob_accum(v+1) += w1;
-    k_rhob_accum(v+sy) += w2;
-    k_rhob_accum(v+sy+1) += w3;
-    k_rhob_accum(v+sz) += w4;
-    k_rhob_accum(v+sz+1) += w5;
-    k_rhob_accum(v+sz+sy) += w6;
-    k_rhob_accum(v+sz+sy+1) += w7;
+  w[0] = w0; w[1] = w1; w[2] = w2; w[3] = w3;
+  w[4] = w4; w[5] = w5; w[6] = w6; w[7] = w7;
 }
 
 #endif // _species_advance_h_
