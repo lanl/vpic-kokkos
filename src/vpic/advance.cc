@@ -151,8 +151,21 @@ int vpic_simulation::advance(void)
   // guard lists. Particles that absorbed are added to rhob (using a corrected
   // local accumulation).
 
-  // HOST - Touches particle copies, particle_movers, particle_injectors,
-  // accumulators (move_p), neighbors
+  // DEVICE - Touches particle copies, particle_movers, particle_injectors,
+  // fields (jf, rhob), neighbors.  See boundary_p.cc.
+
+  // boundary_p processes the movers advance_p left on the device.  Movers
+  // that host code (emitters, aged injection) appended to the legacy host
+  // arrays afterwards are not in those buffers and cannot be processed.
+  LIST_FOR_EACH( sp, species_list ) {
+    if( sp->nm != sp->k_nm_h(0) ) {
+      WARNING(( "Species %s: ignoring %d movers created on the host after "
+                "advance_p; boundary_p only processes device movers",
+                sp->name, int(sp->nm) - int(sp->k_nm_h(0)) ));
+      sp->nm = sp->k_nm_h(0);
+    }
+  }
+
   TIC
     for( int round=0; round<num_comm_round; round++ )
     {

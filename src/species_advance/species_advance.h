@@ -152,9 +152,10 @@ class species_t {
         k_particle_copy_t::host_mirror_type k_pc_h;      // kokkos particles copy for movers view on host
         k_particle_i_copy_t::host_mirror_type k_pc_i_h;  // kokkos particles i copy for movers view on host
 
-        // Only need host versions
-        k_particle_copy_t::host_mirror_type k_pr_h;      // kokkos particles copy for received particles
-        k_particle_i_copy_t::host_mirror_type k_pr_i_h;  // kokkos particles i copy for received particles
+        // Particles received by boundary_p that came to rest, to be appended
+        // to the particle array (num_to_copy of them)
+        k_particle_copy_t k_pr_d;
+        k_particle_i_copy_t k_pr_i_d;
 
         k_particle_movers_t k_pm_d;         // kokkos particle movers on device
         k_particle_i_movers_t k_pm_i_d;         // kokkos particle movers on device
@@ -207,8 +208,8 @@ class species_t {
             k_p_i_d = k_particles_i_t("k_particles_i", n_particles);
             k_pc_d = k_particle_copy_t("k_particle_copy_for_movers", n_pmovers);
             k_pc_i_d = k_particle_i_copy_t("k_particle_copy_for_movers_i", n_pmovers);
-            k_pr_h = k_particle_copy_t::host_mirror_type("k_particle_send_for_movers", n_pmovers);
-            k_pr_i_h = k_particle_i_copy_t::host_mirror_type("k_particle_send_for_movers_i", n_pmovers);
+            k_pr_d = k_particle_copy_t("k_particle_recv_for_movers", n_pmovers);
+            k_pr_i_d = k_particle_i_copy_t("k_particle_recv_for_movers_i", n_pmovers);
             k_pm_d = k_particle_movers_t("k_particle_movers", n_pmovers);
             k_pm_i_d = k_particle_i_movers_t("k_particle_movers_i", n_pmovers);
             k_nm_d = k_counter_t("k_nm"); // size 1 encoded in type

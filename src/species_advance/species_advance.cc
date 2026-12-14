@@ -317,26 +317,15 @@ void
 species_t::copy_inbound_to_device()
 {
 
-  // TODO: Why do we need particle_copy as an intermediate?
-  // currently the recv particles are in particles_recv, not particle_copy
-  auto pr_h_subview  = Kokkos::subview(k_pr_h,   std::make_pair(static_cast<size_t>(0), num_to_copy), Kokkos::ALL);
-  auto pc_h_subview  = Kokkos::subview(k_pc_h,   std::make_pair(static_cast<size_t>(0), num_to_copy), Kokkos::ALL);
-  auto pri_h_subview = Kokkos::subview(k_pr_i_h, std::make_pair(static_cast<size_t>(0), num_to_copy));
-  auto pci_h_subview = Kokkos::subview(k_pc_i_h, std::make_pair(static_cast<size_t>(0), num_to_copy));
-  Kokkos::deep_copy(pc_h_subview, pr_h_subview);
-  Kokkos::deep_copy(pci_h_subview, pri_h_subview);
-
-
-  auto pc_d_subview  = Kokkos::subview(k_pc_d,   std::make_pair(static_cast<size_t>(0), num_to_copy), Kokkos::ALL);
-  auto pci_d_subview = Kokkos::subview(k_pc_i_d, std::make_pair(static_cast<size_t>(0), num_to_copy));
-  Kokkos::deep_copy(pc_d_subview, pc_h_subview);
-  Kokkos::deep_copy(pci_d_subview, pci_h_subview);
-
-  // Append it to the particles
+  // Append the particles boundary_p received (already on the device in
+  // k_pr_d) to the particle array
+  if( np + num_to_copy > k_p_d.extent(0) )
+    ERROR(( "No room to append %zu received particles to species %s "
+            "(np %zu, max_np %zu)", num_to_copy, name, np, (size_t)k_p_d.extent(0) ));
 
   // Avoid capturing this
-  auto& particle_copy = k_pc_d;
-  auto& particle_copy_i = k_pc_i_d;
+  auto& particle_copy = k_pr_d;
+  auto& particle_copy_i = k_pr_i_d;
   auto& particles = k_p_d;
   auto& particles_i = k_p_i_d;
   const size_t npart = np;

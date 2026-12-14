@@ -248,8 +248,8 @@ void restore_kokkos(vpic_simulation& simulation, const char * fbase)
         new(&sp->k_p_i_d) k_particles_i_t();
         new(&sp->k_pc_d) k_particle_copy_t::host_mirror_type();
         new(&sp->k_pc_i_d) k_particle_i_copy_t::host_mirror_type();
-        new(&sp->k_pr_h) k_particle_copy_t::host_mirror_type();
-        new(&sp->k_pr_i_h) k_particle_i_copy_t::host_mirror_type();
+        new(&sp->k_pr_d) k_particle_copy_t();
+        new(&sp->k_pr_i_d) k_particle_i_copy_t();
         new(&sp->k_pm_d) k_particle_movers_t();
         new(&sp->k_pm_i_d) k_particle_i_movers_t();
         new(&sp->k_nm_d) k_counter_t();
