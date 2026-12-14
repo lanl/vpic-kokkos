@@ -1,0 +1,362 @@
+// Decomposition-invariance test for particle boundary communication.
+//
+// The same set of particles is advanced one step on 1 rank and on a
+// multi-rank decomposition (8 = 2x2x2 or 27 = 3x3x3) of the same global
+// 12x12x12 box.  On 1 rank every cell crossing (including the periodic wrap)
+// is handled inside advance_p, so boundary_p only processes absorption.  On
+// many ranks the same crossings go through boundary_p's pack / exchange /
+// unpack / continue path, including particles that cross 2-3 domains in one
+// step and need multiple communication rounds.  The two runs must agree on the
+// global particle set, the current jf, and the bound charge rhob deposited by
+// absorption during the step.
+//
+// Run with 1 rank first: it writes the reference file.  Runs with more ranks
+// read it and compare.  Fails via abort(1).  The reference path is given with
+// "--ref <path>" (default REF_FILE in the working directory), so the runs need
+// not share a working directory.
+//
+// Box: x-low face absorbs particles (exercises rhob), x-high face reflects
+// particles, y and z are periodic.  Fields start at zero, so the push is
+// ballistic.  Half of the particles are clustered within half a cell of the
+// planes where ranks meet (and the walls), so many cross faces, edges and
+// corners.  Weights are 1 + tag*2^-21 (exact, unique), used to match
+// particles between runs.
+
+#include <mpi.h>
+#include <random>
+#include <vector>
+#include <algorithm>
+#include <cstdio>
+#include <cmath>
+#include <cstring>
+
+#define REF_FILE "pcomm_invariance_ref.bin"
+
+static const int    NG       = 12;      // Global cells per side
+static const int    NPART    = 20000;   // Total particles per species
+static const int    NSPEC    = 2;
+static const double WSCALE   = 1.0/(1<<21);
+static const float  POS_TOL  = 1e-5f;   // Global position, in cells
+static const float  MOM_TOL  = 1e-6f;   // Relative
+static const float  FLD_TOL  = 1e-5f;   // Relative to max |ref| of the quantity
+
+begin_globals {
+    char ref_file[1024];
+};
+
+begin_initialization {
+    const int np = nproc();
+    int t;
+    if     ( np==1  ) t = 1;
+    else if( np==8  ) t = 2;
+    else if( np==27 ) t = 3;
+    else { sim_log( "pcomm_invariance needs 1, 8 or 27 ranks" ); abort(1); }
+
+    snprintf( global->ref_file, sizeof(global->ref_file), "%s", REF_FILE );
+    for( int a=1; a+1<num_cmdline_arguments; a++ )
+        if( !strcmp( cmdline_argument[a], "--ref" ) )
+            snprintf( global->ref_file, sizeof(global->ref_file), "%s",
+                      cmdline_argument[a+1] );
+
+    num_step             = 1;
+    status_interval      = 0;
+    sync_shared_interval = 0;
+    clean_div_e_interval = 0;
+    clean_div_b_interval = 0;
+
+    define_units( 1, 1 );
+    define_timestep( 0.5 );   // c dt / dx = 0.5 < 1/sqrt(3)
+    define_periodic_grid( 0, 0, 0,  NG, NG, NG,  NG, NG, NG,  t, t, t );
+
+    // Override the periodic x faces at the global x walls
+    if( grid->x0==0 ) {
+        set_domain_field_bc(    BOUNDARY(-1,0,0), absorb_fields );
+        set_domain_particle_bc( BOUNDARY(-1,0,0), absorb_particles );
+    }
+    if( grid->x1==NG ) {
+        set_domain_field_bc(    BOUNDARY( 1,0,0), anti_symmetric_fields );
+        set_domain_particle_bc( BOUNDARY( 1,0,0), reflect_particles );
+    }
+
+    define_material( "vacuum", 1 );
+    define_field_array();
+
+    species_t * sp[NSPEC];
+    sp[0] = define_species( "electron", -1, 1, NPART, NPART, 0, 0 );
+    sp[1] = define_species( "ion",       1, 4, NPART, NPART, 0, 0 );
+
+    // Identical stream on every rank; each rank keeps what is local
+    std::mt19937_64 rng( 20261214 );
+    std::uniform_real_distribution<double> U( 0.0, 1.0 );
+    const double planes[] = { 0, 4, 6, 8, 12 };
+    for( int s=0; s<NSPEC; s++ ) {
+        for( int tag=1; tag<=NPART; tag++ ) {
+            double r[3];
+            const bool clustered = U(rng) < 0.5;
+            for( int a=0; a<3; a++ ) {
+                double x;
+                if( clustered ) x = planes[ int(5*U(rng)) ] + (U(rng)-0.5);
+                else            x = NG*U(rng);
+                if( a==0 ) x = std::min( std::max( x, 1e-3 ), NG-1e-3 );
+                else       x = std::fmod( x+NG, (double)NG );
+                r[a] = x;
+            }
+            const double ux = 6*U(rng)-3, uy = 6*U(rng)-3, uz = 6*U(rng)-3;
+            const double w  = 1.0 + tag*WSCALE;
+            inject_particle( sp[s], r[0], r[1], r[2], ux, uy, uz, w, 0, 0 );
+        }
+    }
+}
+
+// One particle record in global coordinates
+struct prec { double sp, w, x, y, z, ux, uy, uz; };
+
+static void
+local_particles( species_t * sp_list, const grid_t * g, std::vector<prec>& out )
+{
+    const int nx = g->nx, ny = g->ny, nz = g->nz;
+    species_t * sp;
+    LIST_FOR_EACH( sp, sp_list ) {
+        sp->copy_to_host();
+        for( int n=0; n<sp->np; n++ ) {
+            const int v  = sp->k_p_i_h(n);
+            const int ix = v%(nx+2), iy = (v/(nx+2))%(ny+2), iz = v/((nx+2)*(ny+2));
+            prec p;
+            p.sp = sp->id;
+            p.w  = sp->k_p_h(n, particle_var::w);
+            p.x  = g->x0 + (ix-1 + 0.5*(sp->k_p_h(n, particle_var::dx)+1))*g->dx;
+            p.y  = g->y0 + (iy-1 + 0.5*(sp->k_p_h(n, particle_var::dy)+1))*g->dy;
+            p.z  = g->z0 + (iz-1 + 0.5*(sp->k_p_h(n, particle_var::dz)+1))*g->dz;
+            p.ux = sp->k_p_h(n, particle_var::ux);
+            p.uy = sp->k_p_h(n, particle_var::uy);
+            p.uz = sp->k_p_h(n, particle_var::uz);
+            out.push_back(p);
+        }
+    }
+}
+
+static bool prec_less( const prec& a, const prec& b ) {
+    return a.sp<b.sp || (a.sp==b.sp && a.w<b.w);
+}
+
+// Periodic distance in y,z
+static double pdist( double a, double b ) {
+    double d = std::fabs(a-b);
+    return std::min( d, NG-d );
+}
+
+// Sum a node-centered local field into a global (NG+2)^3 array.  Nodes on a
+// joined face (shared with a neighbor, or periodic onto this rank) get weight
+// 1/2 per such face: deposits there are doubled at every local domain edge
+// (see rhob_weights) and the two sides' halves sum to the full value.  y and z
+// wrap periodically.
+static void
+global_node_sum( const std::vector<double>& loc, const grid_t * g,
+                 std::vector<double>& glob )
+{
+    const int nx = g->nx, ny = g->ny, nz = g->nz;
+    const int ox = int(g->x0+0.5), oy = int(g->y0+0.5), oz = int(g->z0+0.5);
+    const bool jxl = g->bc[BOUNDARY(-1,0,0)]>=0, jxh = g->bc[BOUNDARY(1,0,0)]>=0;
+    const bool jyl = g->bc[BOUNDARY(0,-1,0)]>=0, jyh = g->bc[BOUNDARY(0,1,0)]>=0;
+    const bool jzl = g->bc[BOUNDARY(0,0,-1)]>=0, jzh = g->bc[BOUNDARY(0,0,1)]>=0;
+    std::vector<double> part( glob.size(), 0.0 );
+    for( int k=1; k<=nz+1; k++ ) for( int j=1; j<=ny+1; j++ ) for( int i=1; i<=nx+1; i++ ) {
+        double w = 1;
+        if( (i==1 && jxl) || (i==nx+1 && jxh) ) w *= 0.5;
+        if( (j==1 && jyl) || (j==ny+1 && jyh) ) w *= 0.5;
+        if( (k==1 && jzl) || (k==nz+1 && jzh) ) w *= 0.5;
+        const int gi = i+ox, gj = (j+oy-1)%NG + 1, gk = (k+oz-1)%NG + 1;
+        part[ VOXEL(gi,gj,gk,NG,NG,NG) ] += w*loc[ VOXEL(i,j,k,nx,ny,nz) ];
+    }
+    MPI_Allreduce( part.data(), glob.data(), (int)glob.size(), MPI_DOUBLE,
+                   MPI_SUM, MPI_COMM_WORLD );
+}
+
+// Raw rhob before the step.  Only the change over the step is compared: the
+// initial rhob (set from div E - rhof at initialization) is not produced by
+// boundary_p.
+static std::vector<float> rhob0;
+
+begin_diagnostics {
+    if( step()==0 ) {
+        field_array->copy_to_host();
+        rhob0.resize( grid->nv );
+        for( int v=0; v<grid->nv; v++ ) rhob0[v] = field_array->k_f_h( v, field_var::rhob );
+        return;
+    }
+    if( step()!=1 ) return;
+
+    field_array->copy_to_host();
+
+    const int nx = grid->nx, ny = grid->ny, nz = grid->nz;
+    const int ox = int(grid->x0+0.5), oy = int(grid->y0+0.5), oz = int(grid->z0+0.5);
+    const int nvg = (NG+2)*(NG+2)*(NG+2);
+    const int fvar[3] = { field_var::jfx, field_var::jfy, field_var::jfz };
+
+    std::vector<prec> mine;
+    local_particles( species_list, grid, mine );
+
+    // Bound charge deposited during the step (absorption in boundary_p)
+    std::vector<double> drhob( grid->nv ), drhob_g( nvg );
+    for( int v=0; v<grid->nv; v++ )
+        drhob[v] = double(field_array->k_f_h( v, field_var::rhob )) - rhob0[v];
+    global_node_sum( drhob, grid, drhob_g );
+
+    if( nproc()==1 ) {
+        // Write reference
+        FILE * f = fopen( global->ref_file, "wb" );
+        if( !f ) { sim_log( "cannot write " << global->ref_file ); abort(1); }
+        long long n = mine.size();
+        fwrite( &n, sizeof(n), 1, f );
+        fwrite( mine.data(), sizeof(prec), n, f );
+        std::vector<float> fld( nvg );
+        for( int c=0; c<3; c++ ) {
+            for( int v=0; v<nvg; v++ ) fld[v] = field_array->k_f_h( v, fvar[c] );
+            fwrite( fld.data(), sizeof(float), nvg, f );
+        }
+        fwrite( drhob_g.data(), sizeof(double), nvg, f );
+        fclose( f );
+        sim_log( "wrote reference: " << n << " particles" );
+        return;
+    }
+
+    // Read reference
+    FILE * f = fopen( global->ref_file, "rb" );
+    if( !f ) { sim_log( "missing " << global->ref_file << "; run with 1 rank first" ); abort(1); }
+    long long nref;
+    if( fread( &nref, sizeof(nref), 1, f )!=1 ) abort(1);
+    std::vector<prec> ref( nref );
+    if( (long long)fread( ref.data(), sizeof(prec), nref, f )!=nref ) abort(1);
+    std::vector<float> rfld( 3*nvg );
+    std::vector<double> rdrhob( nvg );
+    if( (int)fread( rfld.data(),   sizeof(float),  3*nvg, f )!=3*nvg ) abort(1);
+    if( (int)fread( rdrhob.data(), sizeof(double), nvg,   f )!=nvg   ) abort(1);
+    fclose( f );
+
+    int fail = 0;
+
+    // Current: compare each rank's owned edges against the global reference.
+    // After synchronize_jf both sides of a shared face hold the full value.
+    // Component c is staggered along every axis except c.
+    float maxref[3] = { 0, 0, 0 }, maxerr[3] = { 0, 0, 0 };
+    for( int c=0; c<3; c++ )
+        for( int v=0; v<nvg; v++ )
+            maxref[c] = std::max( maxref[c], std::fabs( rfld[c*nvg+v] ) );
+    for( int c=0; c<3; c++ ) {
+        const int hx = (c==0) ? nx : nx+1;
+        const int hy = (c==1) ? ny : ny+1;
+        const int hz = (c==2) ? nz : nz+1;
+        for( int k=1; k<=hz; k++ ) for( int j=1; j<=hy; j++ ) for( int i=1; i<=hx; i++ ) {
+            const int gi = i+ox;
+            const int gj = (j+oy-1)%NG + 1;   // periodic wrap
+            const int gk = (k+oz-1)%NG + 1;
+            const float a = field_array->k_f_h( VOXEL(i,j,k,nx,ny,nz), fvar[c] );
+            const float b = rfld[ c*nvg + VOXEL(gi,gj,gk,NG,NG,NG) ];
+            const float e = std::fabs(a-b);
+            maxerr[c] = std::max( maxerr[c], e );
+            if( e > FLD_TOL*maxref[c] ) {
+                if( fail<20 )
+                    sim_log_local( "jf component " << c << " mismatch at global ("
+                                   << gi << "," << gj << "," << gk << "): "
+                                   << a << " vs ref " << b );
+                fail++;
+            }
+        }
+    }
+
+    // Absorbed bound charge (identical global arrays on every rank)
+    double maxdref = 0, maxderr = 0;
+    for( int v=0; v<nvg; v++ ) maxdref = std::max( maxdref, std::fabs(rdrhob[v]) );
+    if( maxdref==0 ) {
+        sim_log( "FAIL: no absorbed charge in reference; absorption not exercised" );
+        abort(1);
+    }
+    for( int v=0; v<nvg; v++ ) {
+        const double e = std::fabs( drhob_g[v]-rdrhob[v] );
+        maxderr = std::max( maxderr, e );
+        if( e > FLD_TOL*maxdref ) {
+            if( rank()==0 && fail<20 )
+                sim_log( "absorbed rhob mismatch at global voxel " << v << ": "
+                         << drhob_g[v] << " vs ref " << rdrhob[v] );
+            if( rank()==0 ) fail++;
+        }
+    }
+
+    // Particles: gather to rank 0, sort, match by (species, weight)
+    const int nd = sizeof(prec)/sizeof(double);
+    int nmine = mine.size();
+    std::vector<int> counts( nproc() ), displs( nproc() );
+    MPI_Gather( &nmine, 1, MPI_INT, counts.data(), 1, MPI_INT, 0, MPI_COMM_WORLD );
+    std::vector<prec> all;
+    if( rank()==0 ) {
+        int tot = 0;
+        for( int r=0; r<nproc(); r++ ) { displs[r] = tot*nd; tot += counts[r]; counts[r] *= nd; }
+        all.resize( tot );
+    }
+    MPI_Gatherv( mine.data(), nmine*nd, MPI_DOUBLE,
+                 all.data(), counts.data(), displs.data(), MPI_DOUBLE,
+                 0, MPI_COMM_WORLD );
+
+    if( rank()==0 ) {
+        if( (long long)all.size()!=nref ) {
+            sim_log( "particle count " << all.size() << " vs ref " << nref );
+            fail++;
+        } else {
+            std::sort( all.begin(), all.end(), prec_less );
+            std::sort( ref.begin(), ref.end(), prec_less );
+            double maxpos = 0, maxmom = 0;
+            for( long long n=0; n<nref; n++ ) {
+                const prec& a = all[n];
+                const prec& b = ref[n];
+                if( a.sp!=b.sp || a.w!=b.w ) {
+                    if( fail<20 ) sim_log( "particle set differs at sorted index " << n );
+                    fail++;
+                    continue;
+                }
+                const double dp = std::max( std::fabs(a.x-b.x),
+                                  std::max( pdist(a.y,b.y), pdist(a.z,b.z) ) );
+                const double dm = std::max( std::fabs(a.ux-b.ux),
+                                  std::max( std::fabs(a.uy-b.uy), std::fabs(a.uz-b.uz) ) );
+                maxpos = std::max( maxpos, dp );
+                maxmom = std::max( maxmom, dm );
+                if( dp > POS_TOL || dm > MOM_TOL*3 ) {
+                    if( fail<20 )
+                        sim_log( "particle sp " << a.sp << " w " << a.w
+                                 << " pos (" << a.x << "," << a.y << "," << a.z
+                                 << ") vs ref (" << b.x << "," << b.y << "," << b.z
+                                 << ") u (" << a.ux << "," << a.uy << "," << a.uz
+                                 << ") vs ref (" << b.ux << "," << b.uy << "," << b.uz << ")" );
+                    fail++;
+                }
+            }
+            sim_log( "particles " << nref << " max pos err " << maxpos
+                     << " max mom err " << maxmom );
+        }
+    }
+
+    int gfail = 0;
+    MPI_Allreduce( &fail, &gfail, 1, MPI_INT, MPI_SUM, MPI_COMM_WORLD );
+    float gmax[3];
+    MPI_Allreduce( maxerr, gmax, 3, MPI_FLOAT, MPI_MAX, MPI_COMM_WORLD );
+    sim_log( "max |ref|: jfx " << maxref[0] << " jfy " << maxref[1]
+             << " jfz " << maxref[2] << " absorbed rhob " << maxdref );
+    sim_log( "max abs err: jfx " << gmax[0] << " jfy " << gmax[1]
+             << " jfz " << gmax[2] << " absorbed rhob " << maxderr );
+    if( gfail ) {
+        sim_log( "FAIL: " << gfail << " mismatches" );
+        abort(1);
+    }
+    sim_log( "pass" );
+}
+
+begin_particle_injection {
+}
+
+begin_current_injection {
+}
+
+begin_field_injection {
+}
+
+begin_particle_collisions {
+}
