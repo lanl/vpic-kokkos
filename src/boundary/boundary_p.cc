@@ -24,8 +24,9 @@
  *      (possibly empty).  The receiver learns each message's size with a
  *      matched probe (MPI_Improbe / MPI_Imrecv), so no separate count
  *      exchange is needed.  Device buffers are handed to MPI directly if the
- *      host can access them (host builds) or with VPIC_ENABLE_GPU_AWARE_MPI;
- *      otherwise they are staged through pinned host buffers.
+ *      host can access them (host builds) or with
+ *      VPIC_ENABLE_GPU_AWARE_MPI_PARTICLES; otherwise they are staged through
+ *      pinned host buffers.
  *   3. Unpack kernel, launched for each batch of faces as they arrive (all
  *      species in one kernel): finish each received particle's move with
  *      move_p_kokkos_local, depositing current atomically into jf.  Particles
@@ -102,7 +103,7 @@ using field_atomic_t = Kokkos::View<k_field_t::data_type,
                                     k_field_t::device_type,
                                     Kokkos::MemoryTraits<Kokkos::Atomic> >;
 
-#ifdef VPIC_ENABLE_GPU_AWARE_MPI
+#ifdef VPIC_ENABLE_GPU_AWARE_MPI_PARTICLES
 constexpr bool mpi_on_device_buffers = true;
 #else
 constexpr bool mpi_on_device_buffers = device_is_host_accessible;

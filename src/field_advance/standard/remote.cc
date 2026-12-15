@@ -13,7 +13,7 @@
 #include "mpi.h"
 
 // GPU aware MPI macros
-#ifdef VPIC_ENABLE_GPU_AWARE_MPI
+#ifdef VPIC_ENABLE_GPU_AWARE_MPI_FIELDS
 
 #define SYNC_MPI_BUFFER(dst, src) Kokkos::fence();
 #define BEGIN_SEND_PORT_K(i, j, k, size, g, sendbuf_d, sendbuf_h); \
@@ -170,7 +170,7 @@ end_recv_tang_b(field_array_t* fa) {
     auto rbuf_d = rbuf.view<Kokkos::DefaultExecutionSpace>();
     auto rbuf_h = rbuf.view<Kokkos::DefaultHostExecutionSpace>();
     SYNC_MPI_BUFFER(rbuf_d, rbuf_h); 
-#ifdef VPIC_ENABLE_GPU_AWARE_MPI
+#ifdef VPIC_ENABLE_GPU_AWARE_MPI_FIELDS
     auto rbuf_sv_d = Kokkos::subview(rbuf_d, Kokkos::make_pair(0,1));
     auto rbuf_sv_h = Kokkos::subview(rbuf_h, Kokkos::make_pair(0,1));
     Kokkos::deep_copy(rbuf_sv_h, rbuf_sv_d);
@@ -314,7 +314,7 @@ end_recv_ghost_norm_e(field_array_t* fa) {
     auto rbuf_d = rbuf.view<Kokkos::DefaultExecutionSpace>();
     auto rbuf_h = rbuf.view<Kokkos::DefaultHostExecutionSpace>();
     SYNC_MPI_BUFFER(rbuf_d, rbuf_h); 
-#ifdef VPIC_ENABLE_GPU_AWARE_MPI
+#ifdef VPIC_ENABLE_GPU_AWARE_MPI_FIELDS
     auto rbuf_sv_d = Kokkos::subview(rbuf_d, Kokkos::make_pair(0,1));
     auto rbuf_sv_h = Kokkos::subview(rbuf_h, Kokkos::make_pair(0,1));
     Kokkos::deep_copy(rbuf_sv_h, rbuf_sv_d);
@@ -459,7 +459,7 @@ end_recv_ghost_div_b(field_array_t* fa) {
     auto rbuf_d = rbuf.view<Kokkos::DefaultExecutionSpace>();
     auto rbuf_h = rbuf.view<Kokkos::DefaultHostExecutionSpace>();
     SYNC_MPI_BUFFER(rbuf_d, rbuf_h); 
-#ifdef VPIC_ENABLE_GPU_AWARE_MPI
+#ifdef VPIC_ENABLE_GPU_AWARE_MPI_FIELDS
     auto rbuf_sv_d = Kokkos::subview(rbuf_d, Kokkos::make_pair(0,1));
     auto rbuf_sv_h = Kokkos::subview(rbuf_h, Kokkos::make_pair(0,1));
     Kokkos::deep_copy(rbuf_sv_h, rbuf_sv_d);
@@ -807,7 +807,7 @@ end_recv_jf(field_array_t* fa) {
     auto rbuf_d = rbuf.view<Kokkos::DefaultExecutionSpace>();
     auto rbuf_h = rbuf.view<Kokkos::DefaultHostExecutionSpace>();
     SYNC_MPI_BUFFER(rbuf_d, rbuf_h); 
-#ifdef VPIC_ENABLE_GPU_AWARE_MPI
+#ifdef VPIC_ENABLE_GPU_AWARE_MPI_FIELDS
     auto rbuf_sv_d = Kokkos::subview(rbuf_d, Kokkos::make_pair(0,1));
     auto rbuf_sv_h = Kokkos::subview(rbuf_h, Kokkos::make_pair(0,1));
     Kokkos::deep_copy(rbuf_sv_h, rbuf_sv_d);
@@ -978,7 +978,7 @@ end_recv_rho(field_array_t* fa) {
     auto rbuf_d = rbuf.view<Kokkos::DefaultExecutionSpace>();
     auto rbuf_h = rbuf.view<Kokkos::DefaultHostExecutionSpace>();
     SYNC_MPI_BUFFER(rbuf_d, rbuf_h); 
-#ifdef VPIC_ENABLE_GPU_AWARE_MPI
+#ifdef VPIC_ENABLE_GPU_AWARE_MPI_FIELDS
     auto rbuf_sv_d = Kokkos::subview(rbuf_d, Kokkos::make_pair(0,1));
     auto rbuf_sv_h = Kokkos::subview(rbuf_h, Kokkos::make_pair(0,1));
     Kokkos::deep_copy(rbuf_sv_h, rbuf_sv_d);

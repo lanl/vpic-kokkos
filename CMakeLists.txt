@@ -75,7 +75,9 @@ option(VPIC_ENABLE_VECTORIZATION "Enable improved vectorization for CPUs" OFF)
 
 option(VPIC_ENABLE_ACCUMULATORS "Enable explicit accumulators for better performnace on CPUs" OFF)
 
-option(VPIC_ENABLE_GPU_AWARE_MPI "Enable GPU aware MPI to speedup communication" OFF)
+option(VPIC_ENABLE_GPU_AWARE_MPI_FIELDS "Pass device buffers directly to MPI for field communication (needs a GPU-aware MPI)" OFF)
+
+option(VPIC_ENABLE_GPU_AWARE_MPI_PARTICLES "Pass device buffers directly to MPI for particle communication (needs a GPU-aware MPI)" OFF)
 
 add_definitions(-DUSE_KOKKOS)
 set(VPIC_CPPFLAGS "${VPIC_CPPFLAGS} -DUSE_KOKKOS") # Set it here for ./deck/ files
@@ -450,10 +452,15 @@ if (VPIC_ENABLE_ACCUMULATORS)
   message("--     VPIC: Enabled accumulators")
 endif(VPIC_ENABLE_ACCUMULATORS)
 
-if (VPIC_ENABLE_GPU_AWARE_MPI)
-  add_definitions(-DVPIC_ENABLE_GPU_AWARE_MPI)
-  message("--     VPIC: Enabled GPU-aware MPI")
-endif(VPIC_ENABLE_GPU_AWARE_MPI)
+if (VPIC_ENABLE_GPU_AWARE_MPI_FIELDS)
+  add_definitions(-DVPIC_ENABLE_GPU_AWARE_MPI_FIELDS)
+  message("--     VPIC: Enabled GPU-aware MPI for field communication")
+endif(VPIC_ENABLE_GPU_AWARE_MPI_FIELDS)
+
+if (VPIC_ENABLE_GPU_AWARE_MPI_PARTICLES)
+  add_definitions(-DVPIC_ENABLE_GPU_AWARE_MPI_PARTICLES)
+  message("--     VPIC: Enabled GPU-aware MPI for particle communication")
+endif(VPIC_ENABLE_GPU_AWARE_MPI_PARTICLES)
 
 set(USE_V4)
 if(USE_V4_ALTIVEC)

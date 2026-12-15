@@ -66,3 +66,22 @@ VPIC has compilation flags for enabling/disabling various optimizations. VPIC wi
 
   Use an explicit accumulator for collecting current in advance_p. The accumulator results in better memory access patterns when writing current. This is useful on CPUs but not necessary on GPUs which have better random access characteristics.
 
+Communication Options
+*********************
+
+On GPU builds, VPIC can either hand device memory directly to MPI ("GPU-aware" MPI) or copy each message through pinned host memory first. Field and particle communication are controlled separately, because which is faster depends on the machine and they do not always agree:
+
+1. `VPIC_ENABLE_GPU_AWARE_MPI_FIELDS=OFF`
+
+  Pass device buffers directly to MPI for field communication (ghost exchanges and the synchronization of shared faces).
+
+2. `VPIC_ENABLE_GPU_AWARE_MPI_PARTICLES=OFF`
+
+  Pass device buffers directly to MPI for particle communication (particles crossing between domains in boundary_p).
+
+Either option requires an MPI library built with GPU support, and without one the run will typically crash inside MPI. Examples are Open MPI built with CUDA or ROCm support (``ompi_info --parsable --all | grep mpi_built_with_cuda_support`` reports ``true``), NVIDIA HPC-X, and Cray MPICH with ``MPICH_GPU_SUPPORT_ENABLED=1`` set at run time. Many system MPI modules are not GPU-aware even on GPU machines.
+
+The options have no effect on CPU builds, where buffers are already in host memory and are always passed directly.
+
+Which setting is faster has to be measured on each machine, because it depends on the network, on how the GPUs and network cards are connected, and on message size. Compare the ``synchronize_jf`` (fields) and ``boundary_p`` (particles) times in the profile VPIC prints every ``status_interval`` steps with each option on and off. As one example, on Darwin's V100 nodes with HDR InfiniBand, GPU-aware MPI made ``synchronize_jf`` about twice as fast but made ``boundary_p`` about 15% slower, so the best build there sets only the fields option.
+
