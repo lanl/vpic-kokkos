@@ -63,7 +63,7 @@ option(BUILD_INTERNAL_KOKKOS "Have VPIC build it's own Kokkos rather than look i
 
 option(VPIC_DUMP_ENERGIES "If the code should dump energies everytimestep for debugging" OFF)
 
-option(VPIC_USE_LEGACY_PARTICLE_ARRAY "Use the legacy particle array for compatibility" ON)
+option(VPIC_USE_LEGACY_PARTICLE_ARRAY "Use the legacy particle array for compatibility" OFF)
 
 option(VPIC_ENABLE_AUTO_TUNING "Enable automatic tuning based on architecture" ON)
 
@@ -77,7 +77,7 @@ option(VPIC_ENABLE_ACCUMULATORS "Enable explicit accumulators for better perform
 
 option(VPIC_ENABLE_GPU_AWARE_MPI "Enable GPU aware MPI to speedup communication" OFF)
 
-option(VPIC_ENABLE_HDF5 "Enable HDF5 output support" OFF)
+option(VPIC_ENABLE_HDF5 "Enable HDF5 output support" ON)
 option(VPIC_HDF5_SERIAL_ONLY "Enforce that HDF5 be loaded as serial" OFF)
 option(VPIC_ENABLE_HDF5_ASYNC "Enable HDF5 Async support (Experimental)" OFF)
 
@@ -489,58 +489,55 @@ if(VPIC_ENABLE_HDF5)
     set(WRAPPER_NAME "h5pcc")
   endif()
 
-  if(H5_WRAPPER_EXECUTABLE)
+  # Primary: full paths from CMake imported targets (find_package above succeeded)
+  set(HDF5_HL_LIBRARY "")
+  set(HDF5_LIBRARY "")
+  if(TARGET HDF5::hdf5_hl AND TARGET HDF5::hdf5)
+    get_target_property(HDF5_HL_LIBRARY HDF5::hdf5_hl IMPORTED_LOCATION)
+    get_target_property(HDF5_LIBRARY HDF5::hdf5 IMPORTED_LOCATION)
+  endif()
+
+  # Secondary: h5pcc/h5cc interrogation
+  if(NOT (HDF5_HL_LIBRARY AND HDF5_LIBRARY) AND H5_WRAPPER_EXECUTABLE)
       execute_process(
           COMMAND ${H5_WRAPPER_EXECUTABLE} -show
           OUTPUT_VARIABLE H5_SHOW_OUTPUT
           OUTPUT_STRIP_TRAILING_WHITESPACE
       )
-      
+
       message(STATUS "VPIC: ${WRAPPER_NAME} output: ${H5_SHOW_OUTPUT}")
-      
-      # Extract -L directory using regex (captures the path after -L)
+
+      # Extract -L directory; some wrappers emit -Wl,-rpath,<dir> instead
       string(REGEX MATCH "-L([^ ]+)" HDF5_L_MATCH "${H5_SHOW_OUTPUT}")
-      
+      if(NOT CMAKE_MATCH_1)
+          string(REGEX MATCH "-Wl,-rpath,([^ ]+)" HDF5_L_MATCH "${H5_SHOW_OUTPUT}")
+      endif()
+
       if(CMAKE_MATCH_1)
           set(HDF5_LIB_PATH "${CMAKE_MATCH_1}")
           message(STATUS "VPIC: HDF5 library path extracted: ${HDF5_LIB_PATH}")
-          
+
           # Try to find the actual library files
-          find_library(HDF5_HL_LIBRARY 
-                       NAMES hdf5_hl libhdf5_hl 
-                       PATHS ${HDF5_LIB_PATH} 
+          find_library(HDF5_HL_LIBRARY
+                       NAMES hdf5_hl libhdf5_hl
+                       PATHS ${HDF5_LIB_PATH}
                        NO_DEFAULT_PATH)
-          find_library(HDF5_LIBRARY 
-                       NAMES hdf5 libhdf5 
-                       PATHS ${HDF5_LIB_PATH} 
+          find_library(HDF5_LIBRARY
+                       NAMES hdf5 libhdf5
+                       PATHS ${HDF5_LIB_PATH}
                        NO_DEFAULT_PATH)
-          
-          if(HDF5_HL_LIBRARY AND HDF5_LIBRARY)
-              # Found actual paths - use them (best option, enables RPATH)
-              list(APPEND HDF5_VPIC_LIBS ${HDF5_HL_LIBRARY} ${HDF5_LIBRARY})
-              message(STATUS "VPIC: HDF5 libraries found:")
-              message(STATUS "  HL: ${HDF5_HL_LIBRARY}")
-              message(STATUS "  Core: ${HDF5_LIBRARY}")
-          else()
-              # find_library failed - let linker search using -L flag
-              message(WARNING "VPIC: find_library failed. Using linker flags.")
-              link_directories(${HDF5_LIB_PATH})
-              list(APPEND HDF5_VPIC_LIBS "hdf5_hl" "hdf5")
-          endif()
-      else()
-          message(WARNING "VPIC: Could not extract -L path from h5pcc output")
-          list(APPEND HDF5_VPIC_LIBS "hdf5_hl" "hdf5")
       endif()
+  endif()
+
+  if(HDF5_HL_LIBRARY AND HDF5_LIBRARY)
+      list(APPEND HDF5_VPIC_LIBS ${HDF5_HL_LIBRARY} ${HDF5_LIBRARY})
+      message(STATUS "VPIC: HDF5 libraries found:")
+      message(STATUS "  HL:   ${HDF5_HL_LIBRARY}")
+      message(STATUS "  Core: ${HDF5_LIBRARY}")
   else()
-      # No h5pcc found - try CMake's discovered libraries
-      if(HDF5_LIBRARIES)
-          set(HDF5_VPIC_LIBS ${HDF5_LIBRARIES})
-          message(STATUS "VPIC: Using CMake-discovered HDF5 libraries: ${HDF5_LIBRARIES}")
-      else()
-          # Last resort: bare library names
-          list(APPEND HDF5_VPIC_LIBS "hdf5_hl" "hdf5")
-          message(WARNING "VPIC: h5pcc not found, using default library names")
-      endif()
+      # Last resort: linker flags; must be -l prefixed so the shell wrapper stays valid
+      message(WARNING "VPIC: could not resolve HDF5 library files; using -l flags")
+      list(APPEND HDF5_VPIC_LIBS "-lhdf5_hl" "-lhdf5")
   endif()
 
   # -----------------------------------------------------------------------------
